@@ -1,0 +1,10 @@
+[
+  "tests/test_fyers_integration.py::test_fyers_auth_url_requires_admin_and_returns_url",
+  "tests/test_fyers_integration.py::test_fyers_credentials_requires_admin_header",
+  "tests/test_fyers_integration.py::test_fyers_status_masks_secrets",
+  "tests/test_fyers_integration.py::test_health_endpoint",
+  "tests/test_fyers_integration.py::test_market_quotes_and_candles_when_disconnected",
+  "tests/test_fyers_integration.py::test_market_symbols_list",
+  "tests/test_fyers_integration.py::test_normalize_candles_deduplicates_and_sorts",
+  "tests/test_fyers_integration.py::test_websocket_market_data_subscribe"
+]

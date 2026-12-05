@@ -1,0 +1,5 @@
+{
+  "framework": null,
+  "buildCommand": "mkdir -p dist && cp pipforge_trading_chart_v7.html dist/index.html",
+  "outputDirectory": "dist"
+}

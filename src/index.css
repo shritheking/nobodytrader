@@ -1,0 +1,152 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-main: #08090B;
+  --bg-secondary: #111318;
+  --bg-panel: #171A20;
+  --border-color: #292D35;
+  --text-main: #F5F5F5;
+  --text-secondary: #9297A1;
+  --accent-blue: #3987E8;
+  --accent-green: #20B99A;
+  --accent-red: #E05D66;
+  --grad: linear-gradient(180deg, #FFFFFF 0%, #F5F5F5 35%, #9297A1 100%);
+}
+
+@keyframes pagein {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@layer base {
+  html {
+    background-color: #08090B;
+    color: #F5F5F5;
+    font-size: 16px;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    font-family: 'Manrope', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    background-color: #08090B;
+    color: #F5F5F5;
+    overflow-x: hidden;
+  }
+
+  .font-unbounded {
+    font-family: 'Unbounded', 'Manrope', sans-serif;
+  }
+
+  .font-mono {
+    font-family: 'Manrope', system-ui, -apple-system, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+
+  * {
+    border-color: #292D35;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #08090B;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #292D35;
+    border-radius: 999px;
+  }
+}
+
+@layer components {
+  .fluid-h1 {
+    font-size: clamp(1.85rem, 3.6vw, 3.35rem);
+    line-height: 1.1;
+    letter-spacing: -0.025em;
+    font-weight: 800;
+  }
+
+  .fluid-h2 {
+    font-size: clamp(1.25rem, 2.2vw, 1.85rem);
+    line-height: 1.2;
+    letter-spacing: -0.015em;
+    font-weight: 700;
+  }
+
+  .grad-text {
+    background: var(--grad);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+
+  .term-panel {
+    background-color: #171A20;
+    border: 1px solid #292D35;
+    border-radius: 10px;
+  }
+
+  .term-surface {
+    background-color: #111318;
+    border: 1px solid #292D35;
+    border-radius: 12px;
+  }
+
+  .glass-card {
+    background-color: #111318;
+    border: 1px solid #292D35;
+    border-radius: 14px;
+    padding: 18px;
+  }
+
+  .term-card-interactive {
+    background-color: #171A20;
+    border: 1px solid #292D35;
+    border-radius: 10px;
+    transition: transform 0.18s ease, border-color 0.18s ease;
+  }
+
+  .term-card-interactive:hover {
+    transform: translateY(-2px);
+    border-color: #3987E8;
+  }
+
+  .button-primary,
+  .term-btn-primary {
+    @apply inline-flex items-center justify-center gap-2 px-5 min-h-[44px] rounded-lg font-semibold text-xs sm:text-sm text-white bg-[#3987E8] hover:bg-[#4995F2] active:translate-y-[1px] transition-all duration-150 disabled:opacity-50 disabled:pointer-events-none;
+  }
+
+  .term-btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 px-4 min-h-[44px] rounded-lg font-semibold text-xs sm:text-sm text-[#F5F5F5] bg-[#171A20] border border-[#292D35] hover:border-[#3987E8]/70 active:translate-y-[1px] transition-all duration-150;
+  }
+
+  .term-input {
+    @apply w-full min-h-[42px] bg-[#08090B] border border-[#292D35] rounded-lg px-3 py-2 text-xs sm:text-sm text-[#F5F5F5] placeholder:text-[#9297A1] focus:outline-none focus:border-[#3987E8] transition-colors;
+  }
+
+  .term-table-th {
+    @apply py-2.5 px-3 text-[11px] font-semibold uppercase tracking-wider text-[#9297A1] bg-[#171A20] border-b border-[#292D35];
+  }
+
+  .term-table-td {
+    @apply py-2.5 px-3 text-xs text-[#F5F5F5] border-b border-[#292D35]/70;
+  }
+
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  [data-enter] {
+    animation: pagein 0.22s ease both;
+  }
+}
