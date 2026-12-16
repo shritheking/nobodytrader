@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from api.routes.fyers import router as fyers_router
 from api.routes.market_data import router as market_router
+from api.routes.trading import router as trading_router
 from config.settings import settings
 from integrations.fyers.websocket import fyers_ws_manager
 
@@ -36,6 +37,7 @@ app.add_middleware(
 
 app.include_router(fyers_router)
 app.include_router(market_router)
+app.include_router(trading_router)
 
 
 @app.get("/", include_in_schema=False)
