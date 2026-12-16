@@ -46,3 +46,28 @@ def serve_app():
 @app.get("/health")
 def health():
     return {"ok": True, "service": "mr-nobody-trader-fyers-api", "allowed_origins": settings.allowed_origins}
+
+
+_CAL_CACHE = {"ts": 0.0, "events": []}
+
+
+@app.get("/api/calendar")
+def free_calendar():
+    import json, time, urllib.request
+    now = time.time()
+    if _CAL_CACHE["events"] and now - _CAL_CACHE["ts"] < 600:
+        return {"ok": True, "source": "forexfactory-free", "events": _CAL_CACHE["events"]}
+    try:
+        req = urllib.request.Request(
+            "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        with urllib.request.urlopen(req, timeout=8) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        _CAL_CACHE["events"] = data if isinstance(data, list) else []
+        _CAL_CACHE["ts"] = now
+        return {"ok": True, "source": "forexfactory-free", "events": _CAL_CACHE["events"]}
+    except Exception as exc:
+        if _CAL_CACHE["events"]:
+            return {"ok": True, "source": "forexfactory-cache", "events": _CAL_CACHE["events"]}
+        return {"ok": False, "error": str(exc), "events": []}
