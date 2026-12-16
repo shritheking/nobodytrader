@@ -71,3 +71,51 @@ def free_calendar():
         if _CAL_CACHE["events"]:
             return {"ok": True, "source": "forexfactory-cache", "events": _CAL_CACHE["events"]}
         return {"ok": False, "error": str(exc), "events": []}
+
+
+_TV_CACHE = {"ts": 0.0, "quotes": {}}
+_TV_DEFAULT_TICKERS = [
+    "FX:EURUSD", "FX:GBPUSD", "FX:USDJPY", "FX_IDC:USDINR", "FX:AUDUSD",
+    "FX:USDCAD", "FX:USDCHF", "FX:NZDUSD", "FX:EURGBP", "FX:EURJPY", "FX:GBPJPY",
+    "NSE:NIFTY", "NSE:BANKNIFTY", "NSE:CNXFINANCE", "BSE:SENSEX",
+    "NSE:RELIANCE", "NSE:TCS", "NSE:HDFCBANK", "NSE:INFY", "NSE:ICICIBANK", "NSE:SBIN",
+    "OANDA:XAUUSD", "MCX:CRUDEOIL1!", "OANDA:XAGUSD",
+    "BITSTAMP:BTCUSD", "BITSTAMP:ETHUSD", "DJ:DJI", "NASDAQ:NDX",
+]
+
+
+@app.get("/api/tv-quotes")
+def tv_quotes(tickers: str = ""):
+    import json, time, urllib.request
+    now = time.time()
+    if not tickers and _TV_CACHE["quotes"] and now - _TV_CACHE["ts"] < 5:
+        return {"ok": True, "source": "tradingview", "quotes": _TV_CACHE["quotes"]}
+    tlist = [s.strip() for s in tickers.split(",") if s.strip()][:40] if tickers else _TV_DEFAULT_TICKERS
+    try:
+        payload = json.dumps({
+            "symbols": {"tickers": tlist, "query": {"types": []}},
+            "columns": ["close", "change", "change_abs", "open", "high", "low", "volume"],
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            "https://scanner.tradingview.com/global/scan",
+            data=payload,
+            headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
+        )
+        with urllib.request.urlopen(req, timeout=8) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        quotes = {}
+        for row in d.get("data", []):
+            vals = row.get("d") or []
+            if vals and vals[0] is not None:
+                quotes[row["s"]] = {
+                    "close": vals[0], "chp": vals[1], "ch": vals[2],
+                    "open": vals[3], "high": vals[4], "low": vals[5], "volume": vals[6],
+                }
+        if not tickers and quotes:
+            _TV_CACHE["quotes"] = quotes
+            _TV_CACHE["ts"] = now
+        return {"ok": True, "source": "tradingview", "quotes": quotes}
+    except Exception as exc:
+        if _TV_CACHE["quotes"]:
+            return {"ok": True, "source": "tradingview-cache", "quotes": _TV_CACHE["quotes"]}
+        return {"ok": False, "error": str(exc), "quotes": {}}
