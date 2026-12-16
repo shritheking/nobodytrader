@@ -119,3 +119,63 @@ def tv_quotes(tickers: str = ""):
         if _TV_CACHE["quotes"]:
             return {"ok": True, "source": "tradingview-cache", "quotes": _TV_CACHE["quotes"]}
         return {"ok": False, "error": str(exc), "quotes": {}}
+
+
+_YF_SYM = {
+    "EURUSD": "EURUSD=X", "GBPUSD": "GBPUSD=X", "USDJPY": "JPY=X", "USDINR": "INR=X",
+    "AUDUSD": "AUDUSD=X", "USDCAD": "CAD=X", "USDCHF": "CHF=X", "NZDUSD": "NZDUSD=X",
+    "EURGBP": "EURGBP=X", "EURJPY": "EURJPY=X", "GBPJPY": "GBPJPY=X",
+    "NIFTY": "^NSEI", "BANKNIFTY": "^NSEBANK", "FINNIFTY": "NIFTY_FIN_SERVICE.NS", "SENSEX": "^BSESN",
+    "RELIANCE": "RELIANCE.NS", "TCS": "TCS.NS", "HDFCBANK": "HDFCBANK.NS", "INFY": "INFY.NS",
+    "ICICIBANK": "ICICIBANK.NS", "SBIN": "SBIN.NS",
+    "XAUUSD": "GC=F", "CRUDEOIL": "CL=F", "XAGUSD": "SI=F",
+    "BTCUSD": "BTC-USD", "ETHUSD": "ETH-USD", "US30": "^DJI", "NAS100": "^NDX",
+}
+_YF_TF = {
+    "M1": ("1m", "5d"), "M3": ("2m", "5d"), "M5": ("5m", "5d"), "M15": ("15m", "1mo"),
+    "M30": ("30m", "1mo"), "M45": ("30m", "1mo"), "H1": ("1h", "1mo"), "H2": ("1h", "3mo"),
+    "H4": ("1h", "3mo"), "H8": ("1d", "1y"), "H12": ("1d", "1y"),
+    "D1": ("1d", "1y"), "W1": ("1wk", "5y"), "MN1": ("1mo", "10y"),
+}
+_CANDLE_CACHE = {}
+
+
+@app.get("/api/tv-candles")
+def tv_candles(symbol: str = "NIFTY", tf: str = "H1"):
+    import json, time, urllib.parse, urllib.request
+    sym = symbol.upper()
+    tf_u = tf.upper()
+    yf_sym = _YF_SYM.get(sym)
+    if not yf_sym:
+        return {"ok": False, "candles": []}
+    key = (sym, tf_u)
+    now = time.time()
+    cached = _CANDLE_CACHE.get(key)
+    if cached and now - cached["ts"] < 30:
+        return {"ok": True, "source": "yahoo-finance", "candles": cached["candles"]}
+    interval, rng = _YF_TF.get(tf_u, ("1h", "1mo"))
+    try:
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(yf_sym)}?interval={interval}&range={rng}"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        res = (d.get("chart") or {}).get("result", [{}])[0]
+        ts = res.get("timestamp") or []
+        q = (res.get("indicators") or {}).get("quote", [{}])[0]
+        opens, highs, lows, closes, vols = q.get("open", []), q.get("high", []), q.get("low", []), q.get("close", []), q.get("volume", [])
+        candles = []
+        for i, t in enumerate(ts):
+            o = opens[i] if i < len(opens) else None
+            h = highs[i] if i < len(highs) else None
+            l = lows[i] if i < len(lows) else None
+            c = closes[i] if i < len(closes) else None
+            v = vols[i] if i < len(vols) else 1
+            if o is not None and h is not None and l is not None and c is not None:
+                candles.append({"t": t, "o": o, "h": h, "l": l, "c": c, "v": v or 1})
+        candles = candles[-260:]
+        _CANDLE_CACHE[key] = {"ts": now, "candles": candles}
+        return {"ok": True, "source": "yahoo-finance", "candles": candles}
+    except Exception as exc:
+        if cached:
+            return {"ok": True, "source": "yahoo-cache", "candles": cached["candles"]}
+        return {"ok": False, "error": str(exc), "candles": []}
