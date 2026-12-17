@@ -1,17 +1,23 @@
 from typing import Any
 
+from services.live_chart_service import validate_candles
+
 
 def normalize_candles(candles: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Deduplicate by timestamp and sort ascending for TradingView Lightweight Charts."""
-    by_time: dict[int, dict[str, Any]] = {}
-    for c in candles:
-        t = int(c["time"])
-        by_time[t] = {
-            "time": t,
-            "open": float(c["open"]),
-            "high": float(c["high"]),
-            "low": float(c["low"]),
-            "close": float(c["close"]),
-            "volume": float(c.get("volume", 0.0)),
+    """Validate, deduplicate by timestamp and sort ascending.
+
+    Invalid OHLC rows (null/non-positive prices, high/low inconsistent with
+    open/close) are dropped instead of reaching the chart. Output shape is
+    unchanged: {"time", "open", "high", "low", "close", "volume"}.
+    """
+    return [
+        {
+            "time": c["t"],
+            "open": c["o"],
+            "high": c["h"],
+            "low": c["l"],
+            "close": c["c"],
+            "volume": c["v"],
         }
-    return [by_time[t] for t in sorted(by_time.keys())]
+        for c in validate_candles(candles)
+    ]
