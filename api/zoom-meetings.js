@@ -87,9 +87,36 @@ async function readRawBody(req) {
 
 function isAdmin(req) {
   const expected = process.env.ZOOM_ADMIN_TOKEN?.trim() || "";
-  const given = String(req.headers?.["x-admin-token"] || "");
+  // Accept x-admin-key too so one admin secret field in the UI works against
+  // both this endpoint and the FastAPI backend (X-Admin-Key).
+  const given = String(req.headers?.["x-admin-token"] || req.headers?.["x-admin-key"] || "");
   if (!expected || !given || expected.length !== given.length) return false;
   return timingSafeEqual(Buffer.from(expected), Buffer.from(given));
+}
+
+// Join links are member content: include joinUrl in upcoming sessions only
+// when the caller presents a valid auth session (cookie or bearer token
+// signed with AUTH_SECRET, issued by api/auth.js / FastAPI auth).
+function isAuthenticated(req) {
+  const secret = process.env.AUTH_SECRET?.trim();
+  if (!secret) return false;
+  const auth = String(req.headers?.authorization || "");
+  let token = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
+  if (!token) {
+    const match = String(req.headers?.cookie || "").match(/(?:^|;\s*)nt_session=([^;]+)/);
+    token = match ? decodeURIComponent(match[1]) : "";
+  }
+  try {
+    const [version, body, signature] = token.split(".");
+    if (version !== "v1" || !body || !signature) return false;
+    const expected = createHmac("sha256", secret).update(`v1.${body}`).digest("base64url");
+    if (expected.length !== signature.length
+      || !timingSafeEqual(Buffer.from(expected), Buffer.from(signature))) return false;
+    const payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
+    return Boolean(payload.exp && payload.exp > Math.floor(Date.now() / 1000));
+  } catch {
+    return false;
+  }
 }
 
 function isValidTimezone(tz) {
@@ -186,7 +213,7 @@ function notConfigured(res, cfg, { admin = false } = {}) {
 
 export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, x-admin-token");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, x-admin-token, x-admin-key, Authorization");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
   if (req.method === "OPTIONS") return res.status(204).end();
 
@@ -237,15 +264,21 @@ export default async function handler(req, res) {
 
     if (!cfg.configured) return notConfigured(res, cfg, { admin: action !== "upcoming" });
 
-    if (req.method === "GET" && action === "upcoming") {
+    if (req.method === "GET" && (action === "upcoming" || action === "meetings")) {
       const { status, data } = await zoomApi("/users/me/meetings?type=scheduled&page_size=100");
       if (status >= 400) throw new Error(`Zoom API HTTP ${status}${data.message ? `: ${data.message}` : ""}`);
       const now = Date.now() - 2 * 3600000;
+      const authed = isAuthenticated(req);
       const sessions = (data.meetings || [])
-        .map(toPublicMeeting)
+        .map((m) => (authed
+          ? { ...toPublicMeeting(m), joinUrl: m.join_url || null }
+          : toPublicMeeting(m)))
         .filter((m) => m.startTime && new Date(m.startTime).getTime() >= now)
         .sort((a, b) => new Date(a.startTime) - new Date(b.startTime));
-      return res.status(200).json({ ok: true, provider: "zoom", sessions });
+      return res.status(200).json({
+        ok: true, provider: "zoom", configured: true,
+        sessions, meetings: sessions,
+      });
     }
 
     // Everything below is admin-only.
@@ -272,7 +305,15 @@ export default async function handler(req, res) {
     }
 
     if (req.method === "POST") {
-      const body = JSON.parse((await readRawBody(req)) || "{}");
+      const rawBody = JSON.parse((await readRawBody(req)) || "{}");
+      const body = {
+        ...rawBody,
+        title: rawBody.title ?? rawBody.topic,
+        hostName: rawBody.hostName ?? rawBody.host,
+        startTime: rawBody.startTime ?? rawBody.start_time,
+        durationMinutes: rawBody.durationMinutes ?? rawBody.duration,
+        passcode: rawBody.passcode ?? rawBody.password,
+      };
       const { error, value } = validateMeetingInput(body);
       if (error) return res.status(400).json({ ok: false, error });
       const { status, data } = await zoomApi("/users/me/meetings", {

@@ -4,8 +4,10 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from api.routes.auth import router as auth_router
 from api.routes.fyers import router as fyers_router
 from api.routes.market_data import router as market_router
+from api.routes.meet import router as meet_router
 from api.routes.trading import router as trading_router
 from api.routes.zoom import router as zoom_router
 from services.live_chart_service import (
@@ -29,22 +31,26 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="MR NOBODY TRADER — FYERS Market Data API",
+    title="MR NOBODY TRADER — Backend API",
     version="1.0.0",
-    description="Non-Trading Market Analysis API powered by FYERS API v3 (No order execution).",
+    description="Auth, Nobody Meet live classroom, live chart and FYERS market data (no order execution).",
     lifespan=lifespan,
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    # Credentialed CORS (auth cookie) cannot use "*": list real origins via
+    # ALLOWED_ORIGINS (comma-separated) in production.
+    allow_origins=settings.allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
+app.include_router(auth_router)
 app.include_router(fyers_router)
 app.include_router(market_router)
+app.include_router(meet_router)
 app.include_router(trading_router)
 app.include_router(zoom_router)
 

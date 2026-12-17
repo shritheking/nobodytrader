@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ChevronDown,
@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import { TerminalShell } from '../components/layout/TerminalShell';
 import { TradingTerminalChart } from '../components/charts/TradingTerminalChart';
+import { TradingViewChart } from '../components/charts/TradingViewChart';
+import { SymbolBadge } from '../components/common/SymbolBadge';
 import { WATCHLIST_SYMBOLS } from '../data/marketSampleData';
 import { usePlatform } from '../context/PlatformContext';
 
@@ -38,6 +40,47 @@ export const TerminalWorkspacePage: React.FC<{ chartFocus?: boolean }> = () => {
     [symbol]
   );
 
+  const [chartMode, setChartMode] = useState<'tradingview' | 'backend'>('tradingview');
+  const [quotes, setQuotes] = useState<Record<string, { close: number; chp: number | null }>>({});
+  const [quotesAt, setQuotesAt] = useState('');
+  const [quotesLive, setQuotesLive] = useState(false);
+
+  // Near-live quotes from the Nobody Trader backend (TradingView scanner).
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const tickers = WATCHLIST_SYMBOLS.map((s) => s.quoteTicker).join(',');
+        const res = await fetch(`/api/tv-quotes?tickers=${encodeURIComponent(tickers)}`);
+        const data = await res.json();
+        if (!active) return;
+        if (data.ok && data.quotes) {
+          setQuotes(data.quotes);
+          setQuotesAt(data.fetched_at_ist || '');
+          setQuotesLive(!data.stale);
+        } else {
+          setQuotesLive(false);
+        }
+      } catch {
+        if (active) setQuotesLive(false);
+      }
+    };
+    void load();
+    const timer = window.setInterval(load, 20000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, []);
+
+  const quoteFor = (quoteTicker: string) => quotes[quoteTicker];
+  const priceLabel = (s: (typeof WATCHLIST_SYMBOLS)[number]) => {
+    const q = quoteFor(s.quoteTicker);
+    return q ? q.close.toFixed(s.precision) : s.basePrice.toFixed(s.precision);
+  };
+  const changeLabel = (s: (typeof WATCHLIST_SYMBOLS)[number]) => {
+    const q = quoteFor(s.quoteTicker);
+    if (!q || q.chp === null || q.chp === undefined) return s.spread;
+    return `${q.chp >= 0 ? '+' : ''}${q.chp.toFixed(2)}%`;
+  };
+
   const quickRiskUSD = (balance * riskPct) / 100;
   const pipVal = symbol === 'USD/JPY' ? 6.65 : 10;
   const quickLots = slPips > 0 ? quickRiskUSD / (slPips * pipVal) : 0;
@@ -54,8 +97,12 @@ export const TerminalWorkspacePage: React.FC<{ chartFocus?: boolean }> = () => {
             {leftOpen ? <PanelLeftClose className="w-3.5 h-3.5" /> : <PanelLeftOpen className="w-3.5 h-3.5" />}
             <span>Watchlist</span>
           </button>
-          <span className="font-mono text-[#9297A1]">
-            {spec.symbol} • {spec.name} • <span className="text-[#3987E8]">SAMPLE DATA</span>
+          <span className="font-mono text-[#9297A1] inline-flex items-center gap-2">
+            <SymbolBadge symbol={spec.symbol} size={20} />
+            {spec.symbol} • {spec.name} •{' '}
+            <span className={quotesLive ? 'text-[#20B99A]' : 'text-[#F59E0B]'}>
+              {quotesLive ? `NEAR-LIVE${quotesAt ? ` · ${quotesAt}` : ''}` : 'QUOTES OFFLINE — REFERENCE PRICES'}
+            </span>
           </span>
         </div>
 
@@ -92,6 +139,7 @@ export const TerminalWorkspacePage: React.FC<{ chartFocus?: boolean }> = () => {
 
       {/* MOBILE TOP SYMBOL & PRICE STRIP */}
       <div className="md:hidden px-3 py-2 bg-[#111318] border-b border-[#292D35] flex items-center justify-between gap-2">
+        <SymbolBadge symbol={symbol} size={22} />
         <select
           value={symbol}
           onChange={(e) => setSymbol(e.target.value)}
@@ -104,8 +152,8 @@ export const TerminalWorkspacePage: React.FC<{ chartFocus?: boolean }> = () => {
           ))}
         </select>
         <div className="text-right font-mono">
-          <span className="text-sm font-bold text-[#F5F5F5]">{spec.basePrice.toFixed(spec.precision)}</span>
-          <span className="text-[11px] text-[#20B99A] ml-2">{spec.spread}</span>
+          <span className="text-sm font-bold text-[#F5F5F5]">{priceLabel(spec)}</span>
+          <span className="text-[11px] text-[#20B99A] ml-2">{changeLabel(spec)}</span>
         </div>
       </div>
 
@@ -116,7 +164,7 @@ export const TerminalWorkspacePage: React.FC<{ chartFocus?: boolean }> = () => {
           <aside className="hidden lg:flex w-60 shrink-0 flex-col bg-[#111318] border-r border-[#292D35]">
             <div className="px-3 py-2 border-b border-[#292D35] flex items-center justify-between">
               <span className="text-xs font-bold text-[#F5F5F5]">Watchlist</span>
-              <span className="text-[10px] font-mono text-[#9297A1]">SAMPLE</span>
+              <span className={`text-[10px] font-mono ${quotesLive ? 'text-[#20B99A]' : 'text-[#F59E0B]'}`}>{quotesLive ? 'NEAR-LIVE' : 'OFFLINE'}</span>
             </div>
             <div className="divide-y divide-[#292D35]/60 overflow-y-auto flex-1">
               {WATCHLIST_SYMBOLS.map((s) => (
@@ -127,13 +175,16 @@ export const TerminalWorkspacePage: React.FC<{ chartFocus?: boolean }> = () => {
                     s.symbol === symbol ? 'bg-[#3987E8]/15 border-l-2 border-l-[#3987E8]' : 'hover:bg-[#171A20]'
                   }`}
                 >
-                  <div>
-                    <p className="text-xs font-bold text-[#F5F5F5]">{s.symbol}</p>
-                    <p className="text-[10px] text-[#9297A1]">{s.market}</p>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <SymbolBadge symbol={s.symbol} size={22} />
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[#F5F5F5] truncate">{s.symbol}</p>
+                      <p className="text-[10px] text-[#9297A1] truncate">{s.market}</p>
+                    </div>
                   </div>
-                  <div className="text-right font-mono">
-                    <p className="text-xs text-[#F5F5F5]">{s.basePrice.toFixed(s.precision)}</p>
-                    <p className="text-[10px] text-[#9297A1]">{s.spread}</p>
+                  <div className="text-right font-mono shrink-0">
+                    <p className="text-xs text-[#F5F5F5]">{priceLabel(s)}</p>
+                    <p className={`text-[10px] ${(quoteFor(s.quoteTicker)?.chp ?? 0) >= 0 ? 'text-[#20B99A]' : 'text-[#E05D66]'}`}>{changeLabel(s)}</p>
                   </div>
                 </button>
               ))}
@@ -143,15 +194,41 @@ export const TerminalWorkspacePage: React.FC<{ chartFocus?: boolean }> = () => {
 
         {/* MAIN INTERACTIVE CHART */}
         <section className="flex-1 min-w-0 p-2 bg-[#08090B]">
-          <TradingTerminalChart
-            symbol={symbol}
-            onSymbolChange={setSymbol}
-            heightClass={
-              maximized
-                ? 'h-[520px] md:h-[680px]'
-                : 'h-[340px] sm:h-[400px] md:h-[480px]'
-            }
-          />
+          {chartMode === 'tradingview' ? (
+            <TradingViewChart
+              symbol={symbol}
+              onSymbolChange={setSymbol}
+              heightClass={
+                maximized
+                  ? 'h-[520px] md:h-[680px]'
+                  : 'h-[340px] sm:h-[400px] md:h-[480px]'
+              }
+              onUseFallback={() => setChartMode('backend')}
+            />
+          ) : (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[11px] font-mono text-[#9297A1]">
+                  BACKEND CHART · near-live candles, may be delayed — not FYERS tick data
+                </span>
+                <button
+                  onClick={() => setChartMode('tradingview')}
+                  className="text-[11px] font-semibold text-[#3987E8] hover:underline"
+                >
+                  Use TradingView chart
+                </button>
+              </div>
+              <TradingTerminalChart
+                symbol={symbol}
+                onSymbolChange={setSymbol}
+                heightClass={
+                  maximized
+                    ? 'h-[520px] md:h-[680px]'
+                    : 'h-[340px] sm:h-[400px] md:h-[480px]'
+                }
+              />
+            </div>
+          )}
         </section>
 
         {/* DESKTOP RIGHT PANEL: MARKET DETAILS & QUICK RISK */}
@@ -159,7 +236,9 @@ export const TerminalWorkspacePage: React.FC<{ chartFocus?: boolean }> = () => {
           <aside className="hidden lg:flex w-72 shrink-0 bg-[#111318] border-l border-[#292D35] flex-col divide-y divide-[#292D35]">
             <div className="p-3 space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[#F5F5F5]">{spec.symbol}</span>
+                <span className="inline-flex items-center gap-2 text-xs font-bold text-[#F5F5F5]">
+                  <SymbolBadge symbol={spec.symbol} size={22} /> {spec.symbol}
+                </span>
                 <span className="text-[10px] font-mono text-[#9297A1]">{spec.market}</span>
               </div>
               <p className="text-xs text-[#9297A1]">{spec.name}</p>
@@ -333,12 +412,16 @@ export const TerminalWorkspacePage: React.FC<{ chartFocus?: boolean }> = () => {
                   onClick={() => setSymbol(s.symbol)}
                   className="w-full py-2.5 flex items-center justify-between text-left"
                 >
-                  <div>
-                    <span className="text-xs font-bold text-[#F5F5F5] block">{s.symbol}</span>
-                    <span className="text-[10px] text-[#9297A1]">{s.market}</span>
+                  <div className="flex items-center gap-2">
+                    <SymbolBadge symbol={s.symbol} size={22} />
+                    <div>
+                      <span className="text-xs font-bold text-[#F5F5F5] block">{s.symbol}</span>
+                      <span className="text-[10px] text-[#9297A1]">{s.market}</span>
+                    </div>
                   </div>
-                  <span className="text-xs font-mono text-[#3987E8]">
-                    {s.basePrice.toFixed(s.precision)}
+                  <span className="text-right">
+                    <span className="text-xs font-mono text-[#F5F5F5] block">{priceLabel(s)}</span>
+                    <span className={`text-[10px] font-mono ${(quoteFor(s.quoteTicker)?.chp ?? 0) >= 0 ? 'text-[#20B99A]' : 'text-[#E05D66]'}`}>{changeLabel(s)}</span>
                   </span>
                 </button>
               ))}
