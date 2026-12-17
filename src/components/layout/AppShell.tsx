@@ -13,7 +13,6 @@ import {
   Menu,
   X,
   ExternalLink,
-  Sparkles,
 } from 'lucide-react';
 import { BrandLogo } from '../common/BrandLogo';
 import { usePlatform } from '../../context/PlatformContext';
@@ -25,7 +24,7 @@ interface AppShellProps {
 }
 
 export const AppShell: React.FC<AppShellProps> = ({ children, title, subtitle }) => {
-  const { currentUser, logout, loginAsDemoRole } = usePlatform();
+  const { currentUser, logout } = usePlatform();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const navigate = useNavigate();
 
@@ -39,8 +38,8 @@ export const AppShell: React.FC<AppShellProps> = ({ children, title, subtitle })
     { to: '/app/tools', label: 'Trading Tools', icon: Calculator },
   ];
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     navigate('/');
   };
 
@@ -99,51 +98,13 @@ export const AppShell: React.FC<AppShellProps> = ({ children, title, subtitle })
         )}
       </div>
 
-      {/* Demo Role Quick Switcher */}
-      <div className="p-3 border-t border-slate-800/80 space-y-2.5 bg-[#080B12]/70">
-        <div className="px-2 py-2 rounded-xl bg-[#0D111B] border border-slate-800">
-          <div className="flex items-center justify-between mb-1.5">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-sky-400 flex items-center gap-1">
-              <Sparkles className="w-3 h-3" /> Demo Role Switch
-            </span>
-            <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono">
-              {currentUser?.tier ?? 'Visitor'}
-            </span>
-          </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              onClick={() => {
-                loginAsDemoRole('member');
-                navigate('/app');
-              }}
-              className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold transition ${
-                currentUser?.role === 'member'
-                  ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
-                  : 'bg-slate-800/70 text-slate-400 hover:text-white'
-              }`}
-            >
-              Member
-            </button>
-            <button
-              onClick={() => {
-                loginAsDemoRole('admin');
-                navigate('/admin');
-              }}
-              className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold transition ${
-                currentUser?.role === 'admin'
-                  ? 'bg-violet-500/20 text-violet-300 border border-violet-500/40'
-                  : 'bg-slate-800/70 text-slate-400 hover:text-white'
-              }`}
-            >
-              Admin
-            </button>
-          </div>
-        </div>
-
+      <div className="p-3 border-t border-slate-800/80 bg-[#080B12]/70">
         <div className="flex items-center justify-between px-1">
           <div className="min-w-0">
-            <p className="text-xs font-semibold text-white truncate">{currentUser?.name}</p>
-            <p className="text-[11px] text-slate-500 truncate">{currentUser?.email}</p>
+            <p className="text-xs font-semibold text-white truncate">{currentUser?.name ?? 'Visitor'}</p>
+            <p className="text-[11px] text-slate-500 truncate">
+              {currentUser ? `${currentUser.email} · ${currentUser.tier}` : 'Not signed in'}
+            </p>
           </div>
           <button
             onClick={handleLogout}

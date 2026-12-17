@@ -1,5 +1,1 @@
-{
-  "framework": null,
-  "buildCommand": "mkdir -p dist && cp pipforge_trading_chart_v7.html dist/index.html",
-  "outputDirectory": "dist"
-}
+{"$schema":"https://openapi.vercel.sh/vercel.json","buildCommand":"npm run build","framework":"vite","outputDirectory":"dist","rewrites":[{"destination":"/api/auth?action=:action","source":"/api/auth/:action"},{"destination":"/index.html","source":"/((?!api/).*)"}]}
