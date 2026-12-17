@@ -1,3 +1,8 @@
+// Live quote backend (TradingView scanner, public data, no credentials).
+// Quotes are validated (positive close, day high/low envelope), deduped by
+// ticker, and returned with fetch time (UTC + IST), stale flag and delay note.
+// Response keeps the original { ok, source, quotes: { TICKER: {...} } } shape.
+
 const DEFAULT_TICKERS = [
   "FX:EURUSD", "FX:GBPUSD", "FX:USDJPY", "FX_IDC:USDINR", "FX:AUDUSD",
   "FX:USDCAD", "FX:USDCHF", "FX:NZDUSD", "FX:EURGBP", "FX:EURJPY", "FX:GBPJPY",
@@ -7,14 +12,38 @@ const DEFAULT_TICKERS = [
   "BITSTAMP:BTCUSD", "BITSTAMP:ETHUSD", "DJ:DJI", "NASDAQ:NDX",
 ];
 
+const DELAY_NOTE =
+  "Public source data; may be delayed by source/exchange. Education only, not order execution.";
+
+let cache = null; // { at, quotes } for the default ticker set
+
+function formatIst(date) {
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true,
+  }).format(date) + " IST";
+}
+
+const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const pos = (v) => { const n = num(v); return n !== null && n > 0 ? n : null; };
+
 export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Cache-Control", "s-maxage=5, stale-while-revalidate=10");
+  const raw = typeof req.query?.tickers === "string" ? req.query.tickers : "";
+  const tickers = raw
+    ? raw.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 40)
+    : DEFAULT_TICKERS;
+  const isDefault = !raw;
+  if (isDefault && cache && Date.now() - cache.at < 5000) {
+    const fetchedAt = new Date(cache.at);
+    return res.status(200).json({
+      ok: true, source: "tradingview", stale: false,
+      fetched_at: fetchedAt.toISOString(), fetched_at_ist: formatIst(fetchedAt),
+      delay_note: DELAY_NOTE, quotes: cache.quotes,
+    });
+  }
   try {
-    const raw = typeof req.query?.tickers === "string" ? req.query.tickers : "";
-    const tickers = raw
-      ? raw.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 40)
-      : DEFAULT_TICKERS;
     const r = await fetch("https://scanner.tradingview.com/global/scan", {
       method: "POST",
       headers: { "Content-Type": "application/json", "User-Agent": "Mozilla/5.0" },
@@ -27,13 +56,42 @@ export default async function handler(req, res) {
     const d = await r.json();
     const quotes = {};
     for (const row of d.data || []) {
-      const [close, chp, ch, open, high, low, volume] = row.d || [];
-      if (close != null) {
-        quotes[row.s] = { close, chp, ch, open, high, low, volume };
-      }
+      const [closeRaw, chp, ch, openRaw, highRaw, lowRaw, volumeRaw] = row.d || [];
+      const close = pos(closeRaw);
+      if (!row.s || close === null) continue;
+      const open = pos(openRaw);
+      let high = pos(highRaw);
+      let low = pos(lowRaw);
+      if (high !== null) high = Math.max(high, close, open ?? close);
+      if (low !== null) low = Math.min(low, close, open ?? close);
+      if (high !== null && low !== null && high < low) { high = null; low = null; }
+      const volume = num(volumeRaw);
+      quotes[row.s] = {
+        close, chp: num(chp), ch: num(ch), open, high, low,
+        volume: volume !== null && volume >= 0 ? volume : null,
+      };
     }
-    return res.status(200).json({ ok: true, source: "tradingview", quotes });
+    if (Object.keys(quotes).length === 0) throw new Error("empty response");
+    const fetchedAt = new Date();
+    if (isDefault) cache = { at: fetchedAt.getTime(), quotes };
+    return res.status(200).json({
+      ok: true, source: "tradingview", stale: false,
+      fetched_at: fetchedAt.toISOString(), fetched_at_ist: formatIst(fetchedAt),
+      delay_note: DELAY_NOTE, quotes,
+    });
   } catch (err) {
-    return res.status(200).json({ ok: false, error: String(err), quotes: {} });
+    if (isDefault && cache) {
+      const fetchedAt = new Date(cache.at);
+      return res.status(200).json({
+        ok: true, source: "tradingview-cache", stale: true,
+        fetched_at: fetchedAt.toISOString(), fetched_at_ist: formatIst(fetchedAt),
+        delay_note: DELAY_NOTE, quotes: cache.quotes,
+      });
+    }
+    return res.status(200).json({
+      ok: false, source: "tradingview", stale: false, delay_note: DELAY_NOTE,
+      error: `TradingView quotes could not be reached (${String(err?.message || err)}).`,
+      quotes: {},
+    });
   }
 }
