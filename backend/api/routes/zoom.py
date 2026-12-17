@@ -106,15 +106,39 @@ def create_meeting(
 
 @router.get("/meetings")
 def list_meetings(
+    request: Request,
     status: str | None = None,
     service: ZoomService = Depends(get_zoom_service),
+    x_admin_role: str | None = Header(default=None),
+    x_admin_key: str | None = Header(default=None),
 ):
     meetings = service.store.list_meetings(status=status)
+    # Join links are member content: only signed-in users (auth cookie /
+    # bearer token) or admins receive join_url; start_url is admin-only.
+    can_join = _is_admin(x_admin_role, x_admin_key)
+    if not can_join:
+        try:
+            from api.routes.auth import _token_from_request
+            from services.auth_service import get_auth_store, verify_token
+
+            token = _token_from_request(request)
+            if token:
+                verify_token(get_auth_store(), token)
+                can_join = True
+        except Exception:
+            can_join = False
+    serialized = []
+    for meeting in meetings:
+        item = public_meeting(meeting)  # never start_url
+        if not can_join:
+            item["join_url"] = None
+        serialized.append(item)
     return {
         "ok": True,
         "configured": service.configured,
         "sync_status": "ready" if service.configured else "not_configured",
-        "meetings": [public_meeting(m) for m in meetings],  # never start_url
+        "meetings": serialized,
+        "sessions": serialized,
     }
 
 

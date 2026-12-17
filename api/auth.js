@@ -1,0 +1,270 @@
+// Login/signup backend for Vercel serverless: /api/auth?action=signup|login|me|logout|change-password|status
+// (vercel.json rewrites /api/auth/:action here, so the frontend uses the
+// same /api/auth/* paths as the FastAPI backend.)
+//
+// Persistence: Upstash / Vercel KV REST (KV_REST_API_URL + KV_REST_API_TOKEN).
+// Serverless filesystems are ephemeral, so without KV this endpoint honestly
+// returns 503 not_configured instead of keeping fake in-memory users.
+// Passwords: PBKDF2-HMAC-SHA256, same stored format as the FastAPI backend.
+// Sessions: HMAC-signed expiring tokens (AUTH_SECRET) + server-side session
+// records in KV so logout/password-change revoke. Delivered as an httpOnly
+// cookie and returned as a bearer token for non-browser clients.
+// Roles: member by default; admin only for ADMIN_EMAILS allowlist emails.
+
+import { createHmac, pbkdf2Sync, randomBytes, timingSafeEqual, randomUUID } from "node:crypto";
+
+export const config = { api: { bodyParser: false } };
+
+const COOKIE = "nt_session";
+const TTL = 7 * 24 * 3600;
+const ITERATIONS = 310000;
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
+function missingEnv() {
+  const missing = [];
+  if (!process.env.AUTH_SECRET?.trim()) missing.push("AUTH_SECRET");
+  if (!process.env.KV_REST_API_URL?.trim()) missing.push("KV_REST_API_URL");
+  if (!process.env.KV_REST_API_TOKEN?.trim()) missing.push("KV_REST_API_TOKEN");
+  return missing;
+}
+
+async function kv(command) {
+  const r = await fetch(process.env.KV_REST_API_URL, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${process.env.KV_REST_API_TOKEN}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(command),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok || data.error) throw new Error(`KV request failed (HTTP ${r.status})`);
+  return data.result;
+}
+
+const b64url = (buf) => Buffer.from(buf).toString("base64url");
+
+function hashPassword(password) {
+  const salt = randomBytes(16);
+  const digest = pbkdf2Sync(password, salt, ITERATIONS, 32, "sha256");
+  return `pbkdf2_sha256$${ITERATIONS}$${b64url(salt)}$${b64url(digest)}`;
+}
+
+function verifyPassword(password, stored) {
+  try {
+    const [scheme, iterations, salt, digest] = String(stored).split("$");
+    if (scheme !== "pbkdf2_sha256") return false;
+    const candidate = pbkdf2Sync(
+      password, Buffer.from(salt, "base64url"), Number(iterations), 32, "sha256",
+    );
+    const expected = Buffer.from(digest, "base64url");
+    return candidate.length === expected.length && timingSafeEqual(candidate, expected);
+  } catch {
+    return false;
+  }
+}
+
+function sign(payload) {
+  const body = b64url(JSON.stringify(payload));
+  const signature = createHmac("sha256", process.env.AUTH_SECRET)
+    .update(`v1.${body}`).digest();
+  return `v1.${body}.${b64url(signature)}`;
+}
+
+function parseToken(token) {
+  try {
+    const [version, body, signature] = String(token).split(".");
+    if (version !== "v1" || !body || !signature) return null;
+    const expected = b64url(
+      createHmac("sha256", process.env.AUTH_SECRET).update(`v1.${body}`).digest(),
+    );
+    if (expected.length !== signature.length
+      || !timingSafeEqual(Buffer.from(expected), Buffer.from(signature))) return null;
+    const payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
+    if (!payload.exp || payload.exp <= Math.floor(Date.now() / 1000)) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function roleForEmail(email) {
+  const admins = (process.env.ADMIN_EMAILS || "")
+    .split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+  return admins.includes(email.toLowerCase()) ? "admin" : "member";
+}
+
+function publicUser(user) {
+  const initials = user.name.split(/\s+/).slice(0, 2).map((p) => p[0]).join("").toUpperCase() || "NT";
+  return {
+    id: user.id, name: user.name, handle: user.handle || "", email: user.email,
+    role: user.role, tier: user.tier || "Free", status: user.status || "active",
+    online: true, joinedAt: (user.createdAt || "").slice(0, 10),
+    avatarInitials: initials, bio: "", specialty: "", country: "India",
+    preferredLanguage: "English", experience: "",
+  };
+}
+
+async function readBody(req) {
+  if (req.body && typeof req.body === "object") return req.body;
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const raw = Buffer.concat(chunks).toString("utf8");
+  return raw ? JSON.parse(raw) : {};
+}
+
+function tokenFromRequest(req) {
+  const auth = String(req.headers?.authorization || "");
+  if (auth.toLowerCase().startsWith("bearer ")) return auth.slice(7).trim();
+  const cookie = String(req.headers?.cookie || "");
+  const match = cookie.match(new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`));
+  return match ? decodeURIComponent(match[1]) : "";
+}
+
+async function rateLimit(req, action, email) {
+  const ip = String(req.headers?.["x-forwarded-for"] || "unknown").split(",")[0].trim();
+  const key = `nt:rl:${action}:${ip}:${email}`;
+  const count = await kv(["INCR", key]);
+  if (count === 1) await kv(["EXPIRE", key, 900]);
+  return count <= Number(process.env.AUTH_RATE_LIMIT || 20);
+}
+
+async function issueSession(res, user, status = 200) {
+  const jti = randomUUID().replace(/-/g, "");
+  const exp = Math.floor(Date.now() / 1000) + TTL;
+  await kv(["SET", `nt:session:${jti}`,
+    JSON.stringify({ userId: user.id, email: user.email, exp, tv: user.tokenVersion }),
+    "EX", TTL]);
+  const token = sign({
+    sub: user.id, email: user.email, role: user.role, jti,
+    tv: user.tokenVersion, iat: Math.floor(Date.now() / 1000), exp,
+  });
+  const secure = String(reqProto(res)).includes("https");
+  res.setHeader("Set-Cookie",
+    `${COOKIE}=${encodeURIComponent(token)}; Max-Age=${TTL}; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`);
+  return res.status(status).json({ ok: true, user: publicUser(user), token, expires_at: exp });
+}
+
+function reqProto(res) {
+  return res.req?.headers?.["x-forwarded-proto"] || "";
+}
+
+async function currentUser(req) {
+  const payload = parseToken(tokenFromRequest(req));
+  if (!payload) return null;
+  const sessionRaw = await kv(["GET", `nt:session:${payload.jti}`]);
+  if (!sessionRaw) return null;
+  const userRaw = await kv(["GET", `nt:user:${payload.email}`]);
+  if (!userRaw) return null;
+  const user = JSON.parse(userRaw);
+  if (user.status === "suspended" || payload.tv !== user.tokenVersion) return null;
+  const wanted = roleForEmail(user.email);
+  if (user.role !== wanted) {
+    user.role = wanted;
+    await kv(["SET", `nt:user:${user.email}`, JSON.stringify(user)]);
+  }
+  return user;
+}
+
+function fail(res, status, error, message) {
+  return res.status(status).json({ ok: false, error, message });
+}
+
+export default async function handler(req, res) {
+  const action = String(req.query?.action || "status").toLowerCase();
+  const missing = missingEnv();
+
+  if (action === "status") {
+    return res.status(200).json({
+      ok: true, configured: missing.length === 0, provider: "vercel-kv",
+      missing,
+      message: missing.length === 0
+        ? "Auth backend is ready."
+        : `Set ${missing.join(", ")} in the Vercel project environment to enable login/signup.`,
+    });
+  }
+  if (missing.length) {
+    return res.status(503).json({
+      ok: false, error: "not_configured", missing,
+      message: `Auth backend is not configured yet. Set ${missing.join(", ")} in the server environment.`,
+    });
+  }
+
+  try {
+    if (req.method === "POST" && action === "signup") {
+      const body = await readBody(req);
+      const email = String(body.email || "").trim().toLowerCase();
+      const name = String(body.name || "").trim();
+      const password = String(body.password || "");
+      if (!EMAIL_RE.test(email)) return fail(res, 422, "invalid_email", "Enter a valid email address.");
+      if (name.length < 2 || name.length > 80) return fail(res, 422, "invalid_name", "Enter your name (2-80 characters).");
+      if (password.length < 8 || password.length > 128) return fail(res, 422, "weak_password", "Password must be at least 8 characters.");
+      if (!(await rateLimit(req, "signup", email))) return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
+      if (await kv(["GET", `nt:user:${email}`])) {
+        return fail(res, 409, "email_exists", "An account with this email already exists. Please sign in.");
+      }
+      const user = {
+        id: `usr-${randomUUID().replace(/-/g, "").slice(0, 16)}`,
+        email, name,
+        handle: "@" + email.split("@")[0].replace(/[^a-z0-9_]+/g, "_"),
+        role: roleForEmail(email), tier: "Free", status: "active",
+        passwordHash: hashPassword(password), tokenVersion: 1,
+        createdAt: new Date().toISOString(),
+      };
+      // NX guards the duplicate race between the check above and this write.
+      const created = await kv(["SET", `nt:user:${email}`, JSON.stringify(user), "NX"]);
+      if (!created) return fail(res, 409, "email_exists", "An account with this email already exists. Please sign in.");
+      return issueSession(res, user, 201);
+    }
+
+    if (req.method === "POST" && action === "login") {
+      const body = await readBody(req);
+      const email = String(body.email || "").trim().toLowerCase();
+      if (!(await rateLimit(req, "login", email))) return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
+      const raw = await kv(["GET", `nt:user:${email}`]);
+      const user = raw ? JSON.parse(raw) : null;
+      if (!user || !verifyPassword(String(body.password || ""), user.passwordHash)) {
+        return fail(res, 401, "invalid_credentials", "Invalid email or password.");
+      }
+      if (user.status === "suspended") return fail(res, 403, "suspended", "This account is suspended.");
+      user.role = roleForEmail(email);
+      await kv(["SET", `nt:user:${email}`, JSON.stringify(user)]);
+      return issueSession(res, user);
+    }
+
+    if (req.method === "GET" && action === "me") {
+      const user = await currentUser(req);
+      if (!user) return fail(res, 401, "unauthorized", "Please sign in to continue.");
+      return res.status(200).json({ ok: true, user: publicUser(user) });
+    }
+
+    if (req.method === "POST" && action === "logout") {
+      const payload = parseToken(tokenFromRequest(req));
+      if (payload?.jti) await kv(["DEL", `nt:session:${payload.jti}`]);
+      res.setHeader("Set-Cookie", `${COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax`);
+      return res.status(200).json({ ok: true, message: "Signed out." });
+    }
+
+    if (req.method === "POST" && action === "change-password") {
+      const user = await currentUser(req);
+      if (!user) return fail(res, 401, "unauthorized", "Please sign in to continue.");
+      const body = await readBody(req);
+      if (!verifyPassword(String(body.current_password || ""), user.passwordHash)) {
+        return fail(res, 401, "invalid_credentials", "Current password is incorrect.");
+      }
+      const next = String(body.new_password || "");
+      if (next.length < 8 || next.length > 128) return fail(res, 422, "weak_password", "Password must be at least 8 characters.");
+      user.passwordHash = hashPassword(next);
+      user.tokenVersion += 1; // invalidates every previously issued token
+      await kv(["SET", `nt:user:${user.email}`, JSON.stringify(user)]);
+      return issueSession(res, user);
+    }
+
+    return fail(res, 405, "method_not_allowed", "Method/action not supported.");
+  } catch (err) {
+    return res.status(502).json({
+      ok: false, error: "auth_request_failed",
+      message: "Auth backend could not reach its database. Please try again.",
+    });
+  }
+}

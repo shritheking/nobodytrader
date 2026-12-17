@@ -55,6 +55,44 @@ class Settings:
         default = str(Path(__file__).resolve().parent.parent / "zoom_meetings.db")
         return os.getenv("ZOOM_DB_PATH", "").strip() or default
 
+    # --- Auth (login/signup) ---
+    @property
+    def app_env(self) -> str:
+        return (os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or "development").strip().lower()
+
+    @property
+    def auth_secret(self) -> str:
+        return os.getenv("AUTH_SECRET", "").strip()
+
+    @property
+    def auth_db_path(self) -> str:
+        default = str(Path(__file__).resolve().parent.parent / "auth.db")
+        return os.getenv("AUTH_DB_PATH", "").strip() or default
+
+    @property
+    def admin_emails(self) -> set[str]:
+        raw = os.getenv("ADMIN_EMAILS", "")
+        return {e.strip().lower() for e in raw.split(",") if e.strip()}
+
+    # --- Nobody Meet (independent WebRTC meetings) ---
+    @property
+    def meet_db_path(self) -> str:
+        default = str(Path(__file__).resolve().parent.parent / "meet.db")
+        return os.getenv("MEET_DB_PATH", "").strip() or default
+
+    @property
+    def turn_urls(self) -> list[str]:
+        raw = os.getenv("TURN_URLS", "")
+        return [u.strip() for u in raw.split(",") if u.strip()]
+
+    @property
+    def turn_username(self) -> str:
+        return os.getenv("TURN_USERNAME", "").strip()
+
+    @property
+    def turn_credential(self) -> str:
+        return os.getenv("TURN_CREDENTIAL", "").strip()
+
     @property
     def allowed_origins(self) -> list[str]:
         raw = os.getenv(
