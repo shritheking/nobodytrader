@@ -1,8 +1,10 @@
 # MR NOBODY TRADER — Backend
 
-FastAPI backend for the Nobody Trader web/mobile app. **Backend only:**
-nothing here changes the UI (`src/**`, `index.html`,
-`pipforge_trading_chart_v7.html` are untouched by the chart/Zoom work).
+FastAPI backend for the Nobody Trader web app: real auth, **Nobody Meet**
+(Shri's own independent WebRTC live classroom — no external meeting
+account), live-chart data and FYERS market data. The frontend chart page
+uses the official TradingView widget with this backend's candle chart as
+fallback; prices are near-live and may be delayed by source/exchange.
 
 Run locally:
 
@@ -45,13 +47,71 @@ Correctness behaviour:
 The FYERS endpoints (`/api/market/*`, `/api/fyers/*`, `/ws/market-data`)
 are unchanged; their candle normalizer now also drops invalid OHLC rows.
 
-## Zoom meeting backend (live sessions)
+## Auth backend (login / signup)
+
+`services/auth_service.py` + `api/routes/auth.py`. Users and sessions in
+SQLite (`AUTH_DB_PATH`, default `backend/auth.db`, git-ignored).
+Passwords are PBKDF2-HMAC-SHA256 with per-user salt; session tokens are
+HMAC-SHA256 signed (`v1.<payload>.<signature>`, 7-day expiry) with
+server-side session records so logout and password change revoke them.
+Set `AUTH_SECRET` in production — token issuing is refused without it
+(local dev falls back to an ephemeral secret). Sessions are delivered
+as an httpOnly `nt_session` cookie (plus a bearer token in JSON for
+non-browser clients); the frontend never stores the token.
+
+Roles: `member` by default; `admin` only for emails in the
+`ADMIN_EMAILS` allowlist, re-checked at signup, login and `/me`.
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/auth/status` | public | Configured? (no secrets) |
+| POST | `/api/auth/signup` | public | Create account (409 on duplicate email) |
+| POST | `/api/auth/login` | public | Sign in (generic errors, rate-limited) |
+| GET | `/api/auth/me` | session | Current user |
+| POST | `/api/auth/logout` | session | Revoke session |
+| POST | `/api/auth/change-password` | session | Change password, revoke other sessions |
+
+The Vercel serverless equivalent is `api/auth.js` with the same API
+shape, backed by Upstash/Vercel KV (`KV_REST_API_URL` /
+`KV_REST_API_TOKEN`); without KV it returns `503 not_configured`.
+SQLite and KV account stores do not sync — pick one per deployment.
+SQLite needs a persistent disk on the FastAPI host.
+
+## Nobody Meet backend (live classroom)
+
+`services/meet_service.py` + `api/routes/meet.py`. Scheduled sessions
+persist in SQLite (`MEET_DB_PATH`, default `backend/meet.db`) with
+meeting codes like `abc-defg-hij` and join paths `/sessions?meet=<code>`.
+Media is peer-to-peer WebRTC; this server relays signaling only.
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/meet/ice-config` | public | STUN (+ TURN when configured) |
+| POST | `/api/meet/meetings` | signed-in / admin key | Schedule a session |
+| GET | `/api/meet/meetings` | public | Upcoming sessions + live counts |
+| GET | `/api/meet/meetings/{code}` | public | One session |
+| DELETE | `/api/meet/meetings/{code}` | host / admin | Cancel session |
+| WS | `/ws/meet/{code}?name=` | cookie or token | Signaling room |
+
+Signaling supports join/leave presence, offer/answer/ICE relay, chat,
+mic/camera/hand/screen-share presence, and host-only mute-request,
+remove and end-for-all. The meeting creator (or an admin) is host;
+guests join as participants with a code/link. ICE defaults to public
+STUN; set `TURN_URLS` (+ `TURN_USERNAME` / `TURN_CREDENTIAL`) for a
+TURN relay across strict NATs — credentials reach clients, so prefer
+ephemeral ones.
+
+On Vercel, WebSockets cannot run in functions: either point the
+frontend at this FastAPI host with `VITE_SIGNALING_URL=wss://...`, or
+use the KV-backed polling fallback in `api/meet-signaling.js`.
+
+## Legacy Zoom backend (optional, not the meeting system)
 
 `integrations/zoom/client.py` (Server-to-Server OAuth),
 `services/zoom_service.py` (SQLite persistence + sync),
 `api/routes/zoom.py` (routes). Default timezone: `Asia/Kolkata`.
 
-### Configure Zoom
+### Configure Zoom (only if you want the legacy integration)
 
 1. In the Zoom Marketplace, create a **Server-to-Server OAuth** app and add
    meeting scopes (create/read/update/delete meetings, registrants).

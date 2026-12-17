@@ -6,6 +6,7 @@ import { usePlatform } from '../context/PlatformContext';
 import { generateSimulatedAIReport } from '../services/ai/analystService';
 import { initiateCheckout, type CheckoutSessionPreview, type PaymentGateway } from '../services/payments/paymentService';
 import type { MembershipPlan } from '../types';
+import { changePassword } from '../services/auth/authApi';
 
 export const ProfilePage: React.FC = () => {
   const {
@@ -17,15 +18,14 @@ export const ProfilePage: React.FC = () => {
     challenges,
     activeChallengeId,
     trades,
-    loginAsDemoRole,
     logout,
   } = usePlatform();
 
   const navigate = useNavigate();
 
-  const [name, setName] = useState(currentUser?.name ?? 'Karthik Selvam');
-  const [handle, setHandle] = useState(currentUser?.handle ?? '@karthik_fx');
-  const [email, setEmail] = useState(currentUser?.email ?? 'trader@mrnobodytrader.com');
+  const [name, setName] = useState(currentUser?.name ?? '');
+  const [handle, setHandle] = useState(currentUser?.handle ?? '');
+  const [email, setEmail] = useState(currentUser?.email ?? '');
   const [experience, setExperience] = useState(currentUser?.experience ?? '1–3 Years');
   const [specialty, setSpecialty] = useState(currentUser?.specialty ?? 'EUR/USD, XAU/USD, NIFTY');
   const [country, setCountry] = useState(currentUser?.country ?? 'India');
@@ -80,7 +80,7 @@ export const ProfilePage: React.FC = () => {
     setTimeout(() => setSavedToast(false), 2500);
   };
 
-  const handlePasswordUpdate = (e: React.FormEvent) => {
+  const handlePasswordUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentPwd || newPwd.length < 8) {
       setPwdMsg({ ok: false, text: 'New password must be at least 8 characters.' });
@@ -90,10 +90,14 @@ export const ProfilePage: React.FC = () => {
       setPwdMsg({ ok: false, text: 'Password confirmation does not match.' });
       return;
     }
+    const res = await changePassword(currentPwd, newPwd);
     setPwdMsg({
-      ok: true,
-      text: 'Demo password validation passed. Connect Supabase Auth to persist live password changes.',
+      ok: res.ok,
+      text: res.ok
+        ? 'Password updated on the Nobody Trader backend. Other sessions were signed out.'
+        : res.message ?? 'Password update failed.',
     });
+    if (!res.ok) return;
     setCurrentPwd('');
     setNewPwd('');
     setConfirmPwd('');
@@ -116,11 +120,8 @@ export const ProfilePage: React.FC = () => {
         <div className="term-panel p-6 max-w-md mx-auto space-y-3 text-center">
           <p className="text-sm font-bold text-[#E6EAF0]">Sign in to manage your trader profile</p>
           <div className="flex justify-center gap-2">
-            <button onClick={() => loginAsDemoRole('member')} className="term-btn-primary">
-              Demo Member
-            </button>
-            <Link to="/login" className="term-btn-secondary">
-              Login Page
+            <Link to="/login" className="term-btn-primary">
+              Sign In / Create Account
             </Link>
           </div>
         </div>
@@ -145,24 +146,14 @@ export const ProfilePage: React.FC = () => {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            {currentUser.role === 'admin' ? (
+            {currentUser.role === 'admin' && (
               <Link to="/admin" className="term-btn-primary text-[11px]">
                 <Shield className="w-3.5 h-3.5" /> Admin Console
               </Link>
-            ) : (
-              <button
-                onClick={() => {
-                  loginAsDemoRole('admin');
-                  navigate('/admin');
-                }}
-                className="term-btn-secondary text-[11px]"
-              >
-                <Shield className="w-3.5 h-3.5" /> Switch to Admin Demo
-              </button>
             )}
             <button
-              onClick={() => {
-                logout();
+              onClick={async () => {
+                await logout();
                 navigate('/login');
               }}
               className="term-btn-secondary text-[11px] text-[#EF5350]"

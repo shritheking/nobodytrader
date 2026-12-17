@@ -71,7 +71,7 @@ export const PublicNavbar: React.FC = () => {
                 )}
               </Link>
               <button
-                onClick={logout}
+                onClick={() => { void logout(); }}
                 className="btn-secondary py-2 px-3 text-xs"
                 title="Sign out"
               >
