@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
   BrainCircuit,
@@ -79,7 +79,8 @@ const HERO_CHARTS: Record<string, { label: string; price: string; change: string
 };
 
 export const LandingPage: React.FC = () => {
-  const { plans, submitTicket, currentUser } = usePlatform();
+  const { plans, submitTicket, loginAsDemoRole } = usePlatform();
+  const navigate = useNavigate();
 
   const [heroPair, setHeroPair] = useState<'EUR/USD' | 'XAU/USD' | 'NIFTY 50'>('EUR/USD');
   const [openFaq, setOpenFaq] = useState<number | null>(0);
@@ -180,19 +181,25 @@ export const LandingPage: React.FC = () => {
             </div>
 
             <div className="pt-2 flex flex-wrap items-center gap-3 text-xs text-slate-400">
-              <span>{currentUser ? `Signed in as ${currentUser.name}` : 'New here?'}</span>
-              <Link
-                to={currentUser ? (currentUser.role === 'admin' ? '/admin' : '/app') : '/login'}
+              <span>Quick Demo Preview:</span>
+              <button
+                onClick={() => {
+                  loginAsDemoRole('member');
+                  navigate('/app');
+                }}
                 className="px-3 py-1 rounded-lg bg-[#0D111B] border border-slate-700 hover:border-sky-500/50 text-sky-300 font-medium transition"
               >
-                {currentUser ? 'Open Terminal' : 'Create Free Account'}
-              </Link>
-              <Link
-                to="/charts"
+                Launch Member Terminal
+              </button>
+              <button
+                onClick={() => {
+                  loginAsDemoRole('admin');
+                  navigate('/admin');
+                }}
                 className="px-3 py-1 rounded-lg bg-[#0D111B] border border-slate-700 hover:border-violet-500/50 text-violet-300 font-medium transition"
               >
-                Live TradingView Chart
-              </Link>
+                Launch Admin Console
+              </button>
             </div>
           </div>
 

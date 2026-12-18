@@ -1,5 +1,6 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useState } from 'react';
 import {
+  DEMO_CREDENTIALS,
   INITIAL_ANNOUNCEMENTS,
   INITIAL_CHALLENGES,
   INITIAL_CHAT_MESSAGES,
@@ -27,21 +28,13 @@ import type {
   UserProfile,
   UserRole,
 } from '../types';
-import {
-  fetchMe,
-  login as authLogin,
-  logoutRequest,
-  signup as authSignup,
-  type AuthResult,
-} from '../services/auth/authApi';
 
 interface PlatformContextValue {
   currentUser: UserProfile | null;
   role: UserRole;
-  authLoading: boolean;
-  login: (email: string, password: string) => Promise<AuthResult>;
-  signup: (name: string, email: string, password: string) => Promise<AuthResult>;
-  logout: () => Promise<void>;
+  loginWithCredentials: (email: string, password: string) => { ok: boolean; error?: string };
+  loginAsDemoRole: (targetRole: 'member' | 'admin') => void;
+  logout: () => void;
 
   users: UserProfile[];
   updateUserRoleOrTier: (userId: string, updates: Partial<Pick<UserProfile, 'role' | 'tier' | 'status'>>) => void;
@@ -109,8 +102,7 @@ const PlatformContext = createContext<PlatformContextValue | null>(null);
 
 export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [users, setUsers] = useState<UserProfile[]>(INITIAL_USERS);
-  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
-  const [authLoading, setAuthLoading] = useState(true);
+  const [currentUserId, setCurrentUserId] = useState<string | null>('usr-member-1');
   const [notifications, setNotifications] = useState({
     sessionAlerts: true,
     killzoneAlerts: true,
@@ -130,35 +122,38 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [plans, setPlans] = useState<MembershipPlan[]>(MEMBERSHIP_PLANS);
   const [tickets, setTickets] = useState<SupportTicket[]>(INITIAL_TICKETS);
 
+  const currentUser = users.find((u) => u.id === currentUserId) ?? null;
   const role: UserRole = currentUser ? currentUser.role : 'visitor';
 
-  // Real session: httpOnly cookie set by /api/auth/* (FastAPI or Vercel KV).
-  useEffect(() => {
-    let active = true;
-    fetchMe().then((res) => {
-      if (!active) return;
-      if (res.ok && res.user) setCurrentUser(res.user);
-      setAuthLoading(false);
-    });
-    return () => { active = false; };
-  }, []);
+  const loginWithCredentials = (email: string, password: string) => {
+    const normalized = email.trim().toLowerCase();
+    if (
+      normalized === DEMO_CREDENTIALS.member.email &&
+      password === DEMO_CREDENTIALS.member.password
+    ) {
+      setCurrentUserId('usr-member-1');
+      return { ok: true };
+    }
+    if (
+      normalized === DEMO_CREDENTIALS.admin.email &&
+      password === DEMO_CREDENTIALS.admin.password
+    ) {
+      setCurrentUserId('usr-admin-1');
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      error: 'Invalid credentials. Use the labeled Demo Credentials below to sign in.',
+    };
+  };
 
-  const login = useCallback(async (email: string, password: string) => {
-    const res = await authLogin(email, password);
-    if (res.ok && res.user) setCurrentUser(res.user);
-    return res;
-  }, []);
+  const loginAsDemoRole = (targetRole: 'member' | 'admin') => {
+    setCurrentUserId(targetRole === 'admin' ? 'usr-admin-1' : 'usr-member-1');
+  };
 
-  const signup = useCallback(async (name: string, email: string, password: string) => {
-    const res = await authSignup(name, email, password);
-    if (res.ok && res.user) setCurrentUser(res.user);
-    return res;
-  }, []);
-
-  const logout = useCallback(async () => {
-    await logoutRequest();
-    setCurrentUser(null);
-  }, []);
+  const logout = () => {
+    setCurrentUserId(null);
+  };
 
   const updateUserRoleOrTier = (
     userId: string,
@@ -175,9 +170,8 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       >
     >
   ) => {
-    if (!currentUser) return;
-    setCurrentUser((prev) => (prev ? { ...prev, ...updates } : prev));
-    setUsers((prev) => prev.map((u) => (u.id === currentUser.id ? { ...u, ...updates } : u)));
+    if (!currentUserId) return;
+    setUsers((prev) => prev.map((u) => (u.id === currentUserId ? { ...u, ...updates } : u)));
   };
 
   const toggleNotification = (
@@ -363,9 +357,8 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       value={{
         currentUser,
         role,
-        authLoading,
-        login,
-        signup,
+        loginWithCredentials,
+        loginAsDemoRole,
         logout,
         users,
         updateUserRoleOrTier,
