@@ -17,14 +17,7 @@ import { ScamAlertPage } from './pages/ScamAlertPage';
 import { AdminDashboard } from './pages/AdminDashboard';
 
 const RequireAdmin: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { currentUser, authLoading } = usePlatform();
-  if (authLoading) {
-    return (
-      <div className="min-h-screen bg-[#08090B] text-[#9297A1] flex items-center justify-center text-sm">
-        Checking your session…
-      </div>
-    );
-  }
+  const { currentUser } = usePlatform();
   if (!currentUser) {
     return <Navigate to="/login" replace />;
   }

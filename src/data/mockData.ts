@@ -13,6 +13,18 @@ import type {
   UserProfile,
 } from '../types';
 
+export const DEMO_CREDENTIALS = {
+  member: {
+    email: 'trader@mrnobodytrader.com',
+    password: 'Trader@2026',
+    label: 'Registered Trader / Member (Premium)',
+  },
+  admin: {
+    email: 'admin@mrnobodytrader.com',
+    password: 'Admin@2026',
+    label: 'Platform Administrator (Owner)',
+  },
+};
 
 export const INITIAL_USERS: UserProfile[] = [
   {
