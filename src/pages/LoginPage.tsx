@@ -1,34 +1,31 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, KeyRound, ShieldCheck, UserPlus } from 'lucide-react';
+import { ArrowLeft, KeyRound, ShieldCheck, UserCheck } from 'lucide-react';
 import { BrandLogo } from '../components/common/BrandLogo';
 import { usePlatform } from '../context/PlatformContext';
+import { DEMO_CREDENTIALS } from '../data/mockData';
 
 export const LoginPage: React.FC = () => {
-  const { login, signup } = usePlatform();
+  const { loginWithCredentials, loginAsDemoRole } = usePlatform();
   const navigate = useNavigate();
 
-  const [mode, setMode] = useState<'login' | 'signup'>('login');
-  const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
-    setBusy(true);
-    const res =
-      mode === 'login'
-        ? await login(email, password)
-        : await signup(name, email, password);
-    setBusy(false);
-    if (!res.ok || !res.user) {
-      setError(res.message ?? 'Authentication failed. Please try again.');
+    const res = loginWithCredentials(email, password);
+    if (!res.ok) {
+      setError(res.error ?? 'Authentication failed');
       return;
     }
-    navigate(res.user.role === 'admin' ? '/admin' : '/app');
+    navigate(email.trim().toLowerCase() === DEMO_CREDENTIALS.admin.email ? '/admin' : '/app');
+  };
+
+  const quickLogin = (role: 'member' | 'admin') => {
+    loginAsDemoRole(role);
+    navigate(role === 'admin' ? '/admin' : '/app');
   };
 
   return (
@@ -54,39 +51,10 @@ export const LoginPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-1 p-1 bg-[#101318] border border-[#303743] rounded-lg">
-            {(['login', 'signup'] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => { setMode(m); setError(''); }}
-                className={`py-2 rounded-md text-xs font-bold ${
-                  mode === m ? 'bg-[#2585D6] text-white' : 'text-[#929BA8] hover:text-[#E6EAF0]'
-                }`}
-              >
-                {m === 'login' ? 'Sign In' : 'Create Account'}
-              </button>
-            ))}
-          </div>
-
           <form onSubmit={handleSubmit} className="space-y-3">
             {error && (
               <div className="p-2.5 bg-[#EF5350]/10 border border-[#EF5350]/40 rounded-[3px] text-xs text-[#EF5350]">
                 {error}
-              </div>
-            )}
-            {mode === 'signup' && (
-              <div>
-                <label className="block text-[11px] text-[#929BA8] mb-1">Full name</label>
-                <input
-                  type="text"
-                  required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Your name"
-                  autoComplete="name"
-                  className="term-input"
-                />
               </div>
             )}
             <div>
@@ -96,8 +64,7 @@ export const LoginPage: React.FC = () => {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                autoComplete="email"
+                placeholder="trader@mrnobodytrader.com"
                 className="term-input"
               />
             </div>
@@ -106,25 +73,48 @@ export const LoginPage: React.FC = () => {
               <input
                 type="password"
                 required
-                minLength={8}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 8 characters"
-                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                placeholder="••••••••••••"
                 className="term-input"
               />
             </div>
-            <button type="submit" disabled={busy} className="term-btn-primary w-full py-2 disabled:opacity-60">
-              {mode === 'login' ? <KeyRound className="w-3.5 h-3.5" /> : <UserPlus className="w-3.5 h-3.5" />}
-              {busy ? 'Please wait…' : mode === 'login' ? 'Sign In' : 'Create Account'}
+            <button type="submit" className="term-btn-primary w-full py-2">
+              <KeyRound className="w-3.5 h-3.5" /> Sign In
             </button>
           </form>
 
-          <p className="flex items-start gap-2 text-[11px] leading-relaxed text-[#929BA8] pt-1">
-            <ShieldCheck className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#26A69A]" />
-            Accounts are stored on the Nobody Trader backend with hashed passwords.
-            Admin access is granted only to allowlisted admin emails configured on the server.
-          </p>
+          <div className="pt-4 border-t border-[#303743] space-y-2.5">
+            <p className="text-[10px] font-mono uppercase tracking-wider text-[#929BA8]">
+              Demo Credentials (Local Simulation)
+            </p>
+
+            <div className="p-2.5 bg-[#101318] border border-[#303743] rounded-[3px] flex items-center justify-between gap-2">
+              <div className="text-[11px] font-mono">
+                <p className="text-[#E6EAF0] font-semibold flex items-center gap-1 font-sans">
+                  <UserCheck className="w-3.5 h-3.5 text-[#2585D6]" /> Member (Premium)
+                </p>
+                <p className="text-[#929BA8]">{DEMO_CREDENTIALS.member.email}</p>
+                <p className="text-[#929BA8]">Pass: {DEMO_CREDENTIALS.member.password}</p>
+              </div>
+              <button type="button" onClick={() => quickLogin('member')} className="term-btn-primary text-[11px]">
+                Sign In
+              </button>
+            </div>
+
+            <div className="p-2.5 bg-[#101318] border border-[#303743] rounded-[3px] flex items-center justify-between gap-2">
+              <div className="text-[11px] font-mono">
+                <p className="text-[#E6EAF0] font-semibold flex items-center gap-1 font-sans">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#26A69A]" /> Administrator
+                </p>
+                <p className="text-[#929BA8]">{DEMO_CREDENTIALS.admin.email}</p>
+                <p className="text-[#929BA8]">Pass: {DEMO_CREDENTIALS.admin.password}</p>
+              </div>
+              <button type="button" onClick={() => quickLogin('admin')} className="term-btn-secondary text-[11px]">
+                Sign In
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     </div>

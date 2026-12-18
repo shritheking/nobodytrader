@@ -1,340 +1,491 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import { CalendarClock, Copy, Plus, Radio, Trash2, Video } from 'lucide-react';
-import { TerminalShell } from '../components/layout/TerminalShell';
-import { NobodyMeet } from '../components/meet/NobodyMeet';
-import { usePlatform } from '../context/PlatformContext';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  cancelMeetSession,
-  createMeetSession,
-  listMeetSessions,
-  type MeetSession,
-} from '../services/meet/meetApi';
-
-function formatIst(iso: string | null): string {
-  if (!iso) return 'Time to be announced';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return (
-    d.toLocaleString('en-IN', {
-      timeZone: 'Asia/Kolkata',
-      day: '2-digit',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    }) + ' IST'
-  );
-}
+  Hand,
+  MessageSquare,
+  Mic,
+  MicOff,
+  MonitorUp,
+  PhoneOff,
+  Send,
+  Users,
+  Video,
+  VideoOff,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import { TerminalShell } from '../components/layout/TerminalShell';
+import { usePlatform } from '../context/PlatformContext';
+import type { LiveSession } from '../types';
 
 export const LiveSessionsPage: React.FC = () => {
-  const { currentUser, sessions: sampleSessions } = usePlatform();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const deepLinkCode = searchParams.get('meet') ?? '';
+  const { sessions, users, currentUser } = usePlatform();
+  const [selectedId, setSelectedId] = useState<string>(sessions[0]?.id ?? '');
+  const [filter, setFilter] = useState<'ALL' | LiveSession['status']>('ALL');
 
-  const [meetings, setMeetings] = useState<MeetSession[]>([]);
-  const [listError, setListError] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [activeCode, setActiveCode] = useState(deepLinkCode);
-  const [activeTitle, setActiveTitle] = useState('');
-  const [joinCode, setJoinCode] = useState(deepLinkCode);
-  const [notice, setNotice] = useState('');
+  // WebRTC / Classroom controls state
+  const [inMeeting, setInMeeting] = useState(true);
+  const [micOn, setMicOn] = useState(false);
+  const [camOn, setCamOn] = useState(false);
+  const [speakerOn, setSpeakerOn] = useState(true);
+  const [handRaised, setHandRaised] = useState(false);
+  const [isSharing, setIsSharing] = useState(false);
+  const [mediaError, setMediaError] = useState<string | null>(null);
 
-  const [title, setTitle] = useState('');
-  const [agenda, setAgenda] = useState('');
-  const [hostName, setHostName] = useState(currentUser?.name ?? '');
-  const [startLocal, setStartLocal] = useState('');
-  const [duration, setDuration] = useState(60);
-  const [creating, setCreating] = useState(false);
-  const [createError, setCreateError] = useState('');
+  const [rightPanelTab, setRightPanelTab] = useState<'chat' | 'participants'>('chat');
+  const [mobileDrawer, setMobileDrawer] = useState<'none' | 'chat' | 'participants'>('none');
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
-    const res = await listMeetSessions();
-    setMeetings(res.meetings);
-    setListError(res.ok ? '' : res.message ?? 'Nobody Meet backend unavailable.');
-    setLoading(false);
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const screenVideoRef = useRef<HTMLVideoElement | null>(null);
+  const camStreamRef = useRef<MediaStream | null>(null);
+  const screenStreamRef = useRef<MediaStream | null>(null);
+
+  const [sessionChat, setSessionChat] = useState([
+    { id: 'sc-1', user: 'Karthik Selvam', text: 'Watching London open liquidity sweep at 1.0860.' },
+    { id: 'sc-2', user: 'Mr Nobody', text: 'Stick to 0.5% risk ahead of high-impact USD news.' },
+  ]);
+  const [chatInput, setChatInput] = useState('');
+
+  const activeSession = sessions.find((s) => s.id === selectedId) ?? sessions[0];
+  const filteredSessions = sessions.filter((s) => filter === 'ALL' || s.status === filter);
+
+  const stopTracks = (stream: MediaStream | null) => {
+    stream?.getTracks().forEach((t) => t.stop());
+  };
+
+  useEffect(() => {
+    return () => {
+      stopTracks(camStreamRef.current);
+      stopTracks(screenStreamRef.current);
+    };
   }, []);
 
-  useEffect(() => { void refresh(); }, [refresh]);
-  useEffect(() => { if (currentUser?.name) setHostName(currentUser.name); }, [currentUser?.name]);
-  useEffect(() => {
-    if (deepLinkCode) {
-      setActiveCode(deepLinkCode);
-      setJoinCode(deepLinkCode);
+  const toggleCamera = async () => {
+    setMediaError(null);
+    if (camOn) {
+      stopTracks(camStreamRef.current);
+      camStreamRef.current = null;
+      if (localVideoRef.current) localVideoRef.current.srcObject = null;
+      setCamOn(false);
+      return;
     }
-  }, [deepLinkCode]);
-
-  const openMeeting = (code: string, meetingTitle?: string) => {
-    const clean = code.trim().toLowerCase();
-    if (!clean) return;
-    setActiveCode(clean);
-    setActiveTitle(meetingTitle ?? '');
-    setSearchParams({ meet: clean });
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setMediaError('Camera API unavailable in this browser context (requires HTTPS or localhost).');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: micOn });
+      camStreamRef.current = stream;
+      if (localVideoRef.current) localVideoRef.current.srcObject = stream;
+      setCamOn(true);
+    } catch {
+      setMediaError('Camera permission denied or no camera device detected.');
+    }
   };
 
-  const closeMeeting = () => {
-    setActiveCode('');
-    setActiveTitle('');
-    setSearchParams({});
-    void refresh();
+  const toggleMic = async () => {
+    setMediaError(null);
+    if (micOn) {
+      setMicOn(false);
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setMediaError('Microphone API unavailable in this browser context.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stopTracks(stream);
+      setMicOn(true);
+    } catch {
+      setMediaError('Microphone permission denied or no audio device detected.');
+    }
   };
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const toggleScreenShare = async () => {
+    setMediaError(null);
+    if (isSharing) {
+      stopTracks(screenStreamRef.current);
+      screenStreamRef.current = null;
+      if (screenVideoRef.current) screenVideoRef.current.srcObject = null;
+      setIsSharing(false);
+      return;
+    }
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      setMediaError('Screen sharing (getDisplayMedia) is not supported on this mobile browser.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      screenStreamRef.current = stream;
+      if (screenVideoRef.current) screenVideoRef.current.srcObject = stream;
+      stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+        setIsSharing(false);
+      });
+      setIsSharing(true);
+    } catch {
+      setMediaError('Screen sharing cancelled or blocked by browser permissions.');
+    }
+  };
+
+  const handleChatSend = (e: React.FormEvent) => {
     e.preventDefault();
-    setCreateError('');
-    setNotice('');
-    if (!currentUser) {
-      setCreateError('Sign in first — only signed-in hosts can schedule a Nobody Meet session.');
-      return;
-    }
-    if (!title.trim() || !startLocal) {
-      setCreateError('Title and start date/time (IST) are required.');
-      return;
-    }
-    setCreating(true);
-    // datetime-local is read as IST wall time for this India-first classroom.
-    const startIso = new Date(`${startLocal}:00+05:30`).toISOString();
-    const res = await createMeetSession({
-      title: title.trim(),
-      agenda: agenda.trim(),
-      hostName: hostName.trim() || currentUser.name,
-      startTime: startIso,
-      durationMinutes: duration,
-    });
-    setCreating(false);
-    if (!res.ok || !res.meeting) {
-      setCreateError(res.message ?? 'Could not create the meeting.');
-      return;
-    }
-    setTitle('');
-    setAgenda('');
-    setNotice(
-      `Nobody Meet scheduled. Meeting code ${res.meeting.code} — share ${window.location.origin}/sessions?meet=${res.meeting.code}`
-    );
-    await refresh();
+    if (!chatInput.trim()) return;
+    setSessionChat((prev) => [
+      ...prev,
+      { id: `sc-${Date.now()}`, user: currentUser?.name ?? 'Trader', text: chatInput.trim() },
+    ]);
+    setChatInput('');
   };
-
-  const handleCancel = async (code: string) => {
-    const res = await cancelMeetSession(code);
-    if (!res.ok) {
-      setNotice(res.message ?? 'Could not cancel that meeting.');
-      return;
-    }
-    setNotice(`Meeting ${code} cancelled.`);
-    await refresh();
-  };
-
-  if (activeCode) {
-    return (
-      <TerminalShell>
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h1 className="text-sm font-bold text-[#F5F5F5] inline-flex items-center gap-2">
-              <Radio className="w-4 h-4 text-[#E05D66]" /> Nobody Meet
-              {activeTitle ? <span className="text-[#9297A1] font-medium">· {activeTitle}</span> : null}
-            </h1>
-            <button onClick={closeMeeting} className="term-btn-secondary text-[11px]">
-              Back to sessions
-            </button>
-          </div>
-          <NobodyMeet
-            code={activeCode}
-            displayName={currentUser?.name ?? ''}
-            onLeave={closeMeeting}
-          />
-        </div>
-      </TerminalShell>
-    );
-  }
 
   return (
     <TerminalShell>
-      <div className="space-y-4">
-        <header className="space-y-1">
-          <h1 className="text-lg font-bold text-[#F5F5F5] inline-flex items-center gap-2">
-            <Video className="w-5 h-5 text-[#3987E8]" /> Nobody Meet — Live Sessions
-          </h1>
-          <p className="text-xs leading-relaxed text-[#9297A1] max-w-2xl">
-            Shri&apos;s own independent live classroom: camera, mic, screen share, chat and host
-            controls, right inside Nobody Trader. No external meeting account is needed — join
-            with a meeting code or link.
-          </p>
-        </header>
+      <div className="space-y-4" data-enter>
+        {/* Top Classroom Bar */}
+        <div className="term-surface p-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs font-bold text-[#F5F5F5] truncate">
+                {activeSession?.title}
+              </span>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#171A20] border border-[#292D35] text-[#9297A1]">
+                LOCAL WEBRTC CLASSROOM (LIVEKIT READY)
+              </span>
+            </div>
+            <p className="text-[11px] text-[#9297A1]">
+              Mentor: {activeSession?.instructor} • {activeSession?.scheduledAt}
+            </p>
+          </div>
+          {!inMeeting && (
+            <button onClick={() => setInMeeting(true)} className="term-btn-primary">
+              Rejoin Classroom
+            </button>
+          )}
+        </div>
 
-        {notice && (
-          <div className="p-3 bg-[#20B99A]/10 border border-[#20B99A]/40 rounded-lg text-xs text-[#20B99A]">
-            {notice}
+        {mediaError && (
+          <div className="p-3 rounded-lg bg-[#E05D66]/15 border border-[#E05D66]/40 text-xs text-[#E05D66]">
+            {mediaError}
           </div>
         )}
 
-        <div className="grid lg:grid-cols-5 gap-4 items-start">
-          <section className="lg:col-span-3 space-y-3">
-            <div className="term-panel p-4 space-y-3">
-              <h2 className="text-xs font-bold text-[#F5F5F5]">Join with a meeting code</h2>
-              <form
-                className="flex gap-2"
-                onSubmit={(e) => { e.preventDefault(); openMeeting(joinCode); }}
-              >
-                <input
-                  value={joinCode}
-                  onChange={(e) => setJoinCode(e.target.value)}
-                  placeholder="abc-defg-hij"
-                  className="term-input flex-1 font-mono"
-                  aria-label="Meeting code"
-                />
-                <button type="submit" className="term-btn-primary px-4">Join</button>
-              </form>
+        {/* ZOOM / GOOGLE MEET STYLE WORKSPACE */}
+        {inMeeting && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+            {/* Video Stage + Bottom Controls */}
+            <div className="lg:col-span-8 flex flex-col bg-[#111318] border border-[#292D35] rounded-xl overflow-hidden">
+              {/* Main Speaker / Screen-Share Stage */}
+              <div className="relative aspect-video bg-[#08090B] flex flex-col items-center justify-center p-4 text-center">
+                {isSharing ? (
+                  <video
+                    ref={screenVideoRef}
+                    autoPlay
+                    playsInline
+                    className="w-full h-full object-contain"
+                  />
+                ) : camOn ? (
+                  <video
+                    ref={localVideoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="space-y-2 max-w-md">
+                    <div className="w-16 h-16 mx-auto rounded-full bg-[#171A20] border border-[#292D35] flex items-center justify-center text-lg font-bold text-[#3987E8]">
+                      MN
+                    </div>
+                    <p className="text-sm font-bold text-[#F5F5F5]">
+                      {activeSession?.instructor} — Classroom Stage
+                    </p>
+                    <p className="text-xs text-[#9297A1]">
+                      WebRTC controls below support local Camera, Microphone, and Screen Sharing.
+                      Connect a LiveKit server token to stream multi-participant audio/video.
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Participant Strip */}
+              <div className="p-2.5 bg-[#08090B] border-t border-[#292D35] flex gap-2 overflow-x-auto">
+                {users.map((u) => (
+                  <div
+                    key={u.id}
+                    className="min-w-[110px] p-2 rounded-lg bg-[#171A20] border border-[#292D35] flex items-center gap-2 shrink-0"
+                  >
+                    <div className="w-7 h-7 rounded-full bg-[#111318] border border-[#292D35] flex items-center justify-center text-[10px] font-bold text-[#3987E8]">
+                      {u.avatarInitials}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-semibold text-[#F5F5F5] truncate">{u.name.split(' ')[0]}</p>
+                      <p className="text-[10px] text-[#9297A1]">{u.role === 'admin' ? 'Host' : u.tier}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* One-Handed Meeting Controls Bar */}
+              <div className="p-2.5 bg-[#171A20] border-t border-[#292D35] flex flex-wrap items-center justify-center gap-2">
+                <button
+                  onClick={toggleMic}
+                  aria-label="Toggle Microphone"
+                  className={`min-w-[44px] min-h-[44px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 ${
+                    micOn
+                      ? 'bg-[#20B99A]/20 border-[#20B99A] text-[#20B99A]'
+                      : 'bg-[#111318] border-[#292D35] text-[#F5F5F5]'
+                  }`}
+                >
+                  {micOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4 text-[#E05D66]" />}
+                  <span className="hidden sm:inline">{micOn ? 'Mic On' : 'Muted'}</span>
+                </button>
+
+                <button
+                  onClick={toggleCamera}
+                  aria-label="Toggle Camera"
+                  className={`min-w-[44px] min-h-[44px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 ${
+                    camOn
+                      ? 'bg-[#3987E8]/20 border-[#3987E8] text-[#3987E8]'
+                      : 'bg-[#111318] border-[#292D35] text-[#F5F5F5]'
+                  }`}
+                >
+                  {camOn ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4 text-[#E05D66]" />}
+                  <span className="hidden sm:inline">{camOn ? 'Cam On' : 'Cam Off'}</span>
+                </button>
+
+                <button
+                  onClick={() => setSpeakerOn((s) => !s)}
+                  aria-label="Toggle Speaker"
+                  className="min-w-[44px] min-h-[44px] px-3 rounded-lg border bg-[#111318] border-[#292D35] text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  {speakerOn ? <Volume2 className="w-4 h-4 text-[#20B99A]" /> : <VolumeX className="w-4 h-4 text-[#9297A1]" />}
+                  <span className="hidden sm:inline">Speaker</span>
+                </button>
+
+                <button
+                  onClick={toggleScreenShare}
+                  aria-label="Share Screen"
+                  className={`min-w-[44px] min-h-[44px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 ${
+                    isSharing
+                      ? 'bg-[#3987E8] border-[#3987E8] text-white'
+                      : 'bg-[#111318] border-[#292D35] text-[#F5F5F5]'
+                  }`}
+                >
+                  <MonitorUp className="w-4 h-4" />
+                  <span className="hidden sm:inline">{isSharing ? 'Stop Share' : 'Share'}</span>
+                </button>
+
+                <button
+                  onClick={() => setHandRaised((h) => !h)}
+                  aria-label="Raise Hand"
+                  className={`min-w-[44px] min-h-[44px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 ${
+                    handRaised
+                      ? 'bg-[#3987E8]/20 border-[#3987E8] text-[#3987E8]'
+                      : 'bg-[#111318] border-[#292D35] text-[#F5F5F5]'
+                  }`}
+                >
+                  <Hand className="w-4 h-4" />
+                  <span className="hidden sm:inline">{handRaised ? 'Raised' : 'Hand'}</span>
+                </button>
+
+                {/* Mobile Chat & Participants Drawer Triggers */}
+                <button
+                  onClick={() => setMobileDrawer('chat')}
+                  aria-label="Open Classroom Chat"
+                  className="lg:hidden min-w-[44px] min-h-[44px] px-3 rounded-lg border bg-[#111318] border-[#292D35] text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <MessageSquare className="w-4 h-4" />
+                </button>
+
+                <button
+                  onClick={() => setMobileDrawer('participants')}
+                  aria-label="Open Participants"
+                  className="lg:hidden min-w-[44px] min-h-[44px] px-3 rounded-lg border bg-[#111318] border-[#292D35] text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Users className="w-4 h-4" />
+                </button>
+
+                <button
+                  onClick={() => {
+                    stopTracks(camStreamRef.current);
+                    stopTracks(screenStreamRef.current);
+                    setCamOn(false);
+                    setIsSharing(false);
+                    setInMeeting(false);
+                  }}
+                  aria-label="Leave Classroom"
+                  className="min-w-[44px] min-h-[44px] px-3 rounded-lg bg-[#E05D66] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <PhoneOff className="w-4 h-4" />
+                  <span className="hidden sm:inline">Leave</span>
+                </button>
+              </div>
             </div>
 
-            <div className="term-panel p-4 space-y-3">
-              <h2 className="text-xs font-bold text-[#F5F5F5] inline-flex items-center gap-2">
-                <CalendarClock className="w-4 h-4 text-[#3987E8]" /> Upcoming Nobody Meet sessions
-              </h2>
-              {loading ? (
-                <p className="text-xs text-[#9297A1]">Loading sessions…</p>
-              ) : listError ? (
-                <p className="text-xs leading-relaxed text-[#F59E0B]">
-                  {listError} Scheduled sessions will appear here once the Nobody Meet backend
-                  (FastAPI signaling host, or Vercel KV polling) is configured.
-                </p>
-              ) : meetings.length === 0 ? (
-                <p className="text-xs text-[#9297A1]">
-                  No sessions scheduled yet. {currentUser ? 'Create the first one on the right.' : 'Sign in to schedule one.'}
-                </p>
+            {/* Desktop Right-Side Participant & Chat Panel */}
+            <aside className="hidden lg:flex lg:col-span-4 term-surface flex-col h-[480px] overflow-hidden">
+              <div className="grid grid-cols-2 border-b border-[#292D35]">
+                <button
+                  onClick={() => setRightPanelTab('chat')}
+                  className={`py-2.5 text-xs font-semibold ${
+                    rightPanelTab === 'chat'
+                      ? 'bg-[#171A20] text-[#3987E8] border-b-2 border-[#3987E8]'
+                      : 'text-[#9297A1]'
+                  }`}
+                >
+                  Session Chat
+                </button>
+                <button
+                  onClick={() => setRightPanelTab('participants')}
+                  className={`py-2.5 text-xs font-semibold ${
+                    rightPanelTab === 'participants'
+                      ? 'bg-[#171A20] text-[#3987E8] border-b-2 border-[#3987E8]'
+                      : 'text-[#9297A1]'
+                  }`}
+                >
+                  Participants ({users.length})
+                </button>
+              </div>
+
+              {rightPanelTab === 'chat' ? (
+                <>
+                  <div className="flex-1 p-3 space-y-2 overflow-y-auto">
+                    {sessionChat.map((c) => (
+                      <div key={c.id} className="p-2.5 bg-[#171A20] border border-[#292D35] rounded-lg text-xs">
+                        <span className="font-bold text-[#3987E8] block text-[11px]">{c.user}</span>
+                        <span className="text-[#F5F5F5]">{c.text}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <form onSubmit={handleChatSend} className="p-2.5 border-t border-[#292D35] flex gap-2">
+                    <input
+                      type="text"
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      placeholder="Message classroom..."
+                      className="term-input"
+                    />
+                    <button type="submit" className="term-btn-primary px-3">
+                      <Send className="w-4 h-4" />
+                    </button>
+                  </form>
+                </>
               ) : (
-                <ul className="divide-y divide-[#292D35]/70">
-                  {meetings.map((m) => (
-                    <li key={m.code} className="py-3 flex flex-wrap items-center gap-3 justify-between">
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-[#F5F5F5]">
-                          {m.title}
-                          {m.status === 'live' && (
-                            <span className="ml-2 text-[10px] font-mono text-[#E05D66]">● LIVE</span>
-                          )}
-                        </p>
-                        <p className="text-[11px] text-[#9297A1]">
-                          {formatIst(m.startTime)} · {m.durationMinutes} min · Host {m.hostName}
-                          {typeof m.participantCount === 'number' && m.participantCount > 0
-                            ? ` · ${m.participantCount} in room`
-                            : ''}
-                        </p>
-                        {m.agenda && <p className="text-[11px] text-[#9297A1] mt-0.5">{m.agenda}</p>}
-                        <p className="text-[11px] font-mono text-[#3987E8] mt-0.5">Code {m.code}</p>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          onClick={() => openMeeting(m.code, m.title)}
-                          className="term-btn-primary text-[11px] px-3"
-                        >
-                          Join
-                        </button>
-                        <button
-                          onClick={() => {
-                            void navigator.clipboard?.writeText(
-                              `${window.location.origin}/sessions?meet=${m.code}`
-                            );
-                            setNotice(`Join link for ${m.code} copied.`);
-                          }}
-                          className="term-btn-secondary text-[11px]"
-                          aria-label={`Copy join link for ${m.title}`}
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                        </button>
-                        {currentUser && (
-                          <button
-                            onClick={() => void handleCancel(m.code)}
-                            className="term-btn-secondary text-[11px] text-[#E05D66]"
-                            aria-label={`Cancel ${m.title}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-
-            {(listError || meetings.length === 0) && sampleSessions.length > 0 && (
-              <div className="term-panel p-4 space-y-2">
-                <h2 className="text-xs font-bold text-[#F5F5F5]">
-                  Sample session topics{' '}
-                  <span className="font-mono text-[10px] text-[#F59E0B]">SAMPLE — NOT JOINABLE</span>
-                </h2>
-                <ul className="space-y-2">
-                  {sampleSessions.slice(0, 4).map((s) => (
-                    <li key={s.id} className="text-xs">
-                      <span className="font-semibold text-[#F5F5F5]">{s.title}</span>{' '}
-                      <span className="text-[#9297A1]">
-                        · {s.instructor} · {s.category} · {s.durationMinutes} min
+                <div className="flex-1 p-3 space-y-2 overflow-y-auto">
+                  {users.map((u) => (
+                    <div
+                      key={u.id}
+                      className="p-2.5 bg-[#171A20] border border-[#292D35] rounded-lg flex items-center justify-between text-xs"
+                    >
+                      <span className="font-semibold text-[#F5F5F5]">{u.name}</span>
+                      <span className="text-[11px] font-mono text-[#9297A1]">
+                        {u.role === 'admin' ? 'Host' : u.tier}
                       </span>
-                    </li>
+                    </div>
                   ))}
-                </ul>
-              </div>
-            )}
-          </section>
-
-          <section className="lg:col-span-2 term-panel p-4 space-y-3">
-            <h2 className="text-xs font-bold text-[#F5F5F5] inline-flex items-center gap-2">
-              <Plus className="w-4 h-4 text-[#3987E8]" /> Schedule a Nobody Meet session
-            </h2>
-            {!currentUser && (
-              <p className="text-xs leading-relaxed text-[#9297A1]">
-                You need an account to host.{' '}
-                <Link to="/login" className="text-[#3987E8] font-semibold hover:underline">
-                  Sign in or create an account
-                </Link>{' '}
-                — joining with a code works without one.
-              </p>
-            )}
-            <form onSubmit={handleCreate} className="space-y-3">
-              {createError && (
-                <div className="p-2.5 bg-[#EF5350]/10 border border-[#EF5350]/40 rounded text-xs text-[#EF5350]">
-                  {createError}
                 </div>
               )}
-              <div>
-                <label className="block text-[11px] text-[#9297A1] mb-1">Title</label>
-                <input value={title} onChange={(e) => setTitle(e.target.value)} required
-                  placeholder="London Killzone Live Breakdown" className="term-input" />
-              </div>
-              <div>
-                <label className="block text-[11px] text-[#9297A1] mb-1">Agenda (optional)</label>
-                <textarea value={agenda} onChange={(e) => setAgenda(e.target.value)} rows={2}
-                  placeholder="What will be covered?" className="term-input" />
-              </div>
-              <div>
-                <label className="block text-[11px] text-[#9297A1] mb-1">Host name</label>
-                <input value={hostName} onChange={(e) => setHostName(e.target.value)}
-                  placeholder="Host display name" className="term-input" />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[11px] text-[#9297A1] mb-1">Start (IST)</label>
-                  <input type="datetime-local" value={startLocal} required
-                    onChange={(e) => setStartLocal(e.target.value)} className="term-input" />
+            </aside>
+          </div>
+        )}
+
+        {/* Session Schedule & Recorded Library */}
+        <div className="term-surface p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-[#F5F5F5]">Upcoming &amp; Recorded Sessions</h2>
+            <div className="flex gap-1.5 flex-wrap">
+              {(['ALL', 'DEMO_STREAM', 'UPCOMING', 'COMPLETED'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  onClick={() => setFilter(tab)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                    filter === tab
+                      ? 'bg-[#3987E8] border-[#3987E8] text-white'
+                      : 'bg-[#171A20] border-[#292D35] text-[#9297A1]'
+                  }`}
+                >
+                  {tab === 'ALL' ? 'All' : tab.replace('_', ' ')}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {filteredSessions.map((s) => (
+              <button
+                key={s.id}
+                onClick={() => setSelectedId(s.id)}
+                className={`text-left p-3.5 rounded-lg border transition-colors ${
+                  activeSession?.id === s.id
+                    ? 'bg-[#3987E8]/10 border-[#3987E8]'
+                    : 'bg-[#171A20] border-[#292D35] hover:border-[#3987E8]/60'
+                }`}
+              >
+                <div className="flex items-center justify-between text-[11px] font-mono text-[#9297A1]">
+                  <span>{s.category}</span>
+                  <span className="text-[#3987E8]">{s.status.replace('_', ' ')}</span>
                 </div>
-                <div>
-                  <label className="block text-[11px] text-[#9297A1] mb-1">Duration (min)</label>
-                  <input type="number" min={5} max={480} value={duration}
-                    onChange={(e) => setDuration(Number(e.target.value) || 60)} className="term-input" />
-                </div>
-              </div>
-              <button type="submit" disabled={creating || !currentUser}
-                className="term-btn-primary w-full py-2 disabled:opacity-60">
-                {creating ? 'Scheduling…' : 'Schedule Nobody Meet'}
+                <p className="text-xs sm:text-sm font-bold text-[#F5F5F5] mt-1">{s.title}</p>
+                <p className="text-xs text-[#9297A1] mt-1">
+                  {s.instructor} • {s.scheduledAt}
+                </p>
               </button>
-              <p className="text-[11px] leading-relaxed text-[#9297A1]">
-                You get a meeting code and join link to share with members. The host who created
-                the session gets mute-request, remove and end-for-all controls in the room.
-              </p>
-            </form>
-          </section>
+            ))}
+          </div>
         </div>
       </div>
+
+      {/* Mobile Expandable Chat / Participants Drawer */}
+      {mobileDrawer !== 'none' && (
+        <div className="fixed inset-0 z-50 lg:hidden bg-black/75 flex items-end">
+          <div className="w-full bg-[#111318] border-t border-[#292D35] rounded-t-2xl p-4 max-h-[75vh] flex flex-col space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold text-[#F5F5F5]">
+                {mobileDrawer === 'chat' ? 'Classroom Chat' : `Participants (${users.length})`}
+              </span>
+              <button onClick={() => setMobileDrawer('none')} aria-label="Close drawer" className="p-2 text-[#9297A1]">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {mobileDrawer === 'chat' ? (
+              <>
+                <div className="flex-1 overflow-y-auto space-y-2">
+                  {sessionChat.map((c) => (
+                    <div key={c.id} className="p-2.5 bg-[#171A20] border border-[#292D35] rounded-lg text-xs">
+                      <span className="font-bold text-[#3987E8] block">{c.user}</span>
+                      <span>{c.text}</span>
+                    </div>
+                  ))}
+                </div>
+                <form onSubmit={handleChatSend} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    placeholder="Message..."
+                    className="term-input flex-1"
+                  />
+                  <button type="submit" className="term-btn-primary px-4">
+                    Send
+                  </button>
+                </form>
+              </>
+            ) : (
+              <div className="flex-1 overflow-y-auto space-y-2">
+                {users.map((u) => (
+                  <div
+                    key={u.id}
+                    className="p-2.5 bg-[#171A20] border border-[#292D35] rounded-lg flex items-center justify-between text-xs"
+                  >
+                    <span>{u.name}</span>
+                    <span className="text-[#9297A1]">{u.role === 'admin' ? 'Host' : u.tier}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </TerminalShell>
   );
 };

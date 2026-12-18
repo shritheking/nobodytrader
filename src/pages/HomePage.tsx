@@ -15,8 +15,6 @@ import { TerminalShell } from '../components/layout/TerminalShell';
 import { BrandLogo } from '../components/common/BrandLogo';
 import { usePlatform } from '../context/PlatformContext';
 import { WATCHLIST_SYMBOLS } from '../data/marketSampleData';
-import { SymbolBadge } from '../components/common/SymbolBadge';
-import { useLiveQuotes } from '../services/market/useLiveQuotes';
 import { generateSimulatedAIReport } from '../services/ai/analystService';
 
 const EVOLUTION_TIMELINE = [
@@ -36,7 +34,6 @@ export const HomePage: React.FC = () => {
     activeChallengeId,
     trades,
   } = usePlatform();
-  const { quotes, fetchedAtIst, live: quotesLive } = useLiveQuotes();
 
   const activeChallenge =
     challenges.find((c) => c.id === activeChallengeId) ?? challenges[0];
@@ -90,7 +87,7 @@ export const HomePage: React.FC = () => {
           <div className="lg:col-span-5 term-surface p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between border-b border-[#292D35] pb-3">
               <span className="text-xs font-bold text-[#F5F5F5]">
-                {quotesLive ? `Market Overview · Near-live${fetchedAtIst ? ` · ${fetchedAtIst}` : ''}` : 'Market Overview · Quotes offline'}
+                Market Overview (Sample Data)
               </span>
               <span className="text-[11px] font-mono text-[#9297A1]">
                 {currentUser ? `${currentUser.tier} Member` : 'Visitor'}
@@ -104,22 +101,15 @@ export const HomePage: React.FC = () => {
                   to="/charts"
                   className="py-2.5 flex items-center justify-between hover:bg-[#171A20] px-2 -mx-2 rounded transition-colors"
                 >
-                  <div className="flex items-center gap-2">
-                    <SymbolBadge symbol={s.symbol} size={22} />
-                    <div>
-                      <p className="text-xs font-bold text-[#F5F5F5]">{s.symbol}</p>
-                      <p className="text-[11px] text-[#9297A1]">{s.session}</p>
-                    </div>
+                  <div>
+                    <p className="text-xs font-bold text-[#F5F5F5]">{s.symbol}</p>
+                    <p className="text-[11px] text-[#9297A1]">{s.session}</p>
                   </div>
                   <div className="text-right font-mono">
                     <p className="text-xs font-bold text-[#F5F5F5]">
-                      {(quotes[s.quoteTicker]?.close ?? s.basePrice).toFixed(s.precision)}
+                      {s.basePrice.toFixed(s.precision)}
                     </p>
-                    <p className={`text-[11px] ${(quotes[s.quoteTicker]?.chp ?? 0) >= 0 ? 'text-[#20B99A]' : 'text-[#E05D66]'}`}>
-                      {quotes[s.quoteTicker]?.chp != null
-                        ? `${quotes[s.quoteTicker].chp! >= 0 ? '+' : ''}${quotes[s.quoteTicker].chp!.toFixed(2)}%`
-                        : s.spread}
-                    </p>
+                    <p className="text-[11px] text-[#20B99A]">{s.spread}</p>
                   </div>
                 </Link>
               ))}
