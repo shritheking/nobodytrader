@@ -19,9 +19,7 @@ export interface SymbolSpec {
   symbol: string;
   fyersSymbol?: string;
   name: string;
-  market: 'Indices' | 'NSE Stocks' | 'BSE Stocks' | 'Currency' | 'Commodities' | 'Forex' | 'Crypto';
-  tradingViewSymbol: string;
-  quoteTicker: string;
+  market: 'Indices' | 'NSE Stocks' | 'BSE Stocks' | 'Currency' | 'Commodities' | 'Forex';
   basePrice: number;
   volatility: number;
   precision: number;
@@ -33,8 +31,6 @@ export interface SymbolSpec {
 export const WATCHLIST_SYMBOLS: SymbolSpec[] = [
   {
     symbol: 'NIFTY 50',
-    tradingViewSymbol: 'NSE:NIFTY',
-    quoteTicker: 'NSE:NIFTY',
     fyersSymbol: 'NSE:NIFTY50-INDEX',
     name: 'NSE NIFTY 50 Index',
     market: 'Indices',
@@ -47,8 +43,6 @@ export const WATCHLIST_SYMBOLS: SymbolSpec[] = [
   },
   {
     symbol: 'BANKNIFTY',
-    tradingViewSymbol: 'NSE:BANKNIFTY',
-    quoteTicker: 'NSE:BANKNIFTY',
     fyersSymbol: 'NSE:NIFTYBANK-INDEX',
     name: 'NSE Bank NIFTY Index',
     market: 'Indices',
@@ -61,8 +55,6 @@ export const WATCHLIST_SYMBOLS: SymbolSpec[] = [
   },
   {
     symbol: 'FINNIFTY',
-    tradingViewSymbol: 'NSE:CNXFINANCE',
-    quoteTicker: 'NSE:CNXFINANCE',
     fyersSymbol: 'NSE:FINNIFTY-INDEX',
     name: 'NSE FinNIFTY Index',
     market: 'Indices',
@@ -75,8 +67,6 @@ export const WATCHLIST_SYMBOLS: SymbolSpec[] = [
   },
   {
     symbol: 'SENSEX',
-    tradingViewSymbol: 'BSE:SENSEX',
-    quoteTicker: 'BSE:SENSEX',
     fyersSymbol: 'BSE:SENSEX-INDEX',
     name: 'BSE SENSEX Index',
     market: 'Indices',
@@ -89,8 +79,6 @@ export const WATCHLIST_SYMBOLS: SymbolSpec[] = [
   },
   {
     symbol: 'RELIANCE',
-    tradingViewSymbol: 'NSE:RELIANCE',
-    quoteTicker: 'NSE:RELIANCE',
     fyersSymbol: 'NSE:RELIANCE-EQ',
     name: 'Reliance Industries Ltd',
     market: 'NSE Stocks',
@@ -103,8 +91,6 @@ export const WATCHLIST_SYMBOLS: SymbolSpec[] = [
   },
   {
     symbol: 'TCS',
-    tradingViewSymbol: 'NSE:TCS',
-    quoteTicker: 'NSE:TCS',
     fyersSymbol: 'NSE:TCS-EQ',
     name: 'Tata Consultancy Services',
     market: 'NSE Stocks',
@@ -117,8 +103,6 @@ export const WATCHLIST_SYMBOLS: SymbolSpec[] = [
   },
   {
     symbol: 'HDFCBANK',
-    tradingViewSymbol: 'NSE:HDFCBANK',
-    quoteTicker: 'NSE:HDFCBANK',
     fyersSymbol: 'NSE:HDFCBANK-EQ',
     name: 'HDFC Bank Ltd',
     market: 'NSE Stocks',
@@ -131,8 +115,6 @@ export const WATCHLIST_SYMBOLS: SymbolSpec[] = [
   },
   {
     symbol: 'USD/INR',
-    tradingViewSymbol: 'FX_IDC:USDINR',
-    quoteTicker: 'FX_IDC:USDINR',
     fyersSymbol: 'NSE:USDINR-CD',
     name: 'US Dollar / Indian Rupee',
     market: 'Currency',
@@ -145,8 +127,6 @@ export const WATCHLIST_SYMBOLS: SymbolSpec[] = [
   },
   {
     symbol: 'GOLD',
-    tradingViewSymbol: 'MCX:GOLD1!',
-    quoteTicker: 'OANDA:XAUUSD',
     fyersSymbol: 'MCX:GOLD-FUT',
     name: 'MCX Gold Futures',
     market: 'Commodities',
@@ -159,8 +139,6 @@ export const WATCHLIST_SYMBOLS: SymbolSpec[] = [
   },
   {
     symbol: 'CRUDEOIL',
-    tradingViewSymbol: 'MCX:CRUDEOIL1!',
-    quoteTicker: 'MCX:CRUDEOIL1!',
     fyersSymbol: 'MCX:CRUDEOIL-FUT',
     name: 'MCX Crude Oil Futures',
     market: 'Commodities',
@@ -173,8 +151,6 @@ export const WATCHLIST_SYMBOLS: SymbolSpec[] = [
   },
   {
     symbol: 'EUR/USD',
-    tradingViewSymbol: 'FX:EURUSD',
-    quoteTicker: 'FX:EURUSD',
     name: 'Euro / US Dollar',
     market: 'Forex',
     basePrice: 1.0842,
@@ -186,8 +162,6 @@ export const WATCHLIST_SYMBOLS: SymbolSpec[] = [
   },
   {
     symbol: 'GBP/USD',
-    tradingViewSymbol: 'FX:GBPUSD',
-    quoteTicker: 'FX:GBPUSD',
     name: 'British Pound / US Dollar',
     market: 'Forex',
     basePrice: 1.2665,
@@ -199,8 +173,6 @@ export const WATCHLIST_SYMBOLS: SymbolSpec[] = [
   },
   {
     symbol: 'XAU/USD',
-    tradingViewSymbol: 'OANDA:XAUUSD',
-    quoteTicker: 'OANDA:XAUUSD',
     name: 'Gold / US Dollar',
     market: 'Forex',
     basePrice: 2654.2,
@@ -209,32 +181,6 @@ export const WATCHLIST_SYMBOLS: SymbolSpec[] = [
     spread: '1.8 pips',
     pipSize: 0.1,
     session: 'NY / London',
-  },
-  {
-    symbol: 'USD/JPY',
-    tradingViewSymbol: 'FX:USDJPY',
-    quoteTicker: 'FX:USDJPY',
-    name: 'US Dollar / Japanese Yen',
-    market: 'Forex',
-    basePrice: 154.2,
-    volatility: 0.18,
-    precision: 3,
-    spread: '0.3 pips',
-    pipSize: 0.01,
-    session: 'Tokyo / London / NY',
-  },
-  {
-    symbol: 'BTC/USD',
-    tradingViewSymbol: 'BITSTAMP:BTCUSD',
-    quoteTicker: 'BITSTAMP:BTCUSD',
-    name: 'Bitcoin / US Dollar',
-    market: 'Crypto',
-    basePrice: 97000.0,
-    volatility: 650.0,
-    precision: 2,
-    spread: 'Bitstamp',
-    pipSize: 1.0,
-    session: '24x7',
   },
 ];
 
@@ -371,17 +317,4 @@ export function computeMACD(bars: CandlePoint[]) {
   });
 
   return { macdLine, signalLine, histogram };
-}
-
-/** TradingView widget interval for each app timeframe. */
-export const TRADINGVIEW_INTERVALS: Record<Timeframe, string> = {
-  '1m': '1', '3m': '3', '5m': '5', '15m': '15', '30m': '30',
-  '1h': '60', '4h': '240', '1D': 'D', '1W': 'W', '1M': 'M',
-};
-
-export function tradingViewSymbolFor(symbol: string): string {
-  return (
-    WATCHLIST_SYMBOLS.find((s) => s.symbol === symbol)?.tradingViewSymbol ??
-    'NSE:NIFTY'
-  );
 }

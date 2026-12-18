@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link, NavLink, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity,
   AlertTriangle,
@@ -15,7 +15,6 @@ import {
   X,
 } from 'lucide-react';
 import { BrandLogo } from '../common/BrandLogo';
-import { SymbolBadge } from '../common/SymbolBadge';
 import { usePlatform } from '../../context/PlatformContext';
 import { WATCHLIST_SYMBOLS } from '../../data/marketSampleData';
 
@@ -32,8 +31,9 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
   onSelectSymbol,
   fullBleed = false,
 }) => {
-  const { currentUser, announcements, logout } = usePlatform();
+  const { currentUser, announcements, logout, loginAsDemoRole } = usePlatform();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [moreOpen, setMoreOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -66,9 +66,14 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
     ...(currentUser?.role === 'admin' ? [{ to: '/admin', label: 'Admin Control Center' }] : []),
   ];
 
-  const handleLogout = async () => {
-    await logout();
-    navigate('/');
+  const handleRoleSwitch = (target: 'visitor' | 'member' | 'admin') => {
+    if (target === 'visitor') {
+      logout();
+      navigate('/');
+      return;
+    }
+    loginAsDemoRole(target);
+    navigate(target === 'admin' ? '/admin' : location.pathname === '/admin' ? '/' : location.pathname);
   };
 
   return (
@@ -123,6 +128,11 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
                         {ex.label}
                       </Link>
                     ))}
+                    <div className="xl:hidden mt-1 pt-1 border-t border-[#292D35] px-3 py-1.5 flex gap-1">
+                      <button onClick={() => { setMoreOpen(false); handleRoleSwitch('visitor'); }} className="flex-1 py-1 text-[10px] rounded bg-[#111318] border border-[#292D35]">Visitor</button>
+                      <button onClick={() => { setMoreOpen(false); handleRoleSwitch('member'); }} className="flex-1 py-1 text-[10px] rounded bg-[#111318] border border-[#292D35]">Member</button>
+                      <button onClick={() => { setMoreOpen(false); handleRoleSwitch('admin'); }} className="flex-1 py-1 text-[10px] rounded bg-[#111318] border border-[#292D35]">Admin</button>
+                    </div>
                   </div>
                 </>
               )}
@@ -189,32 +199,47 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
                         <span>{ex.label}</span>
                       </Link>
                     ))}
+                    <div className="mt-1 pt-1 border-t border-[#292D35] px-3 py-1.5 flex gap-1">
+                      <button onClick={() => { setMoreOpen(false); handleRoleSwitch('visitor'); }} className="flex-1 py-1 text-[10px] rounded bg-[#111318] border border-[#292D35]">Visitor</button>
+                      <button onClick={() => { setMoreOpen(false); handleRoleSwitch('member'); }} className="flex-1 py-1 text-[10px] rounded bg-[#111318] border border-[#292D35]">Member</button>
+                      <button onClick={() => { setMoreOpen(false); handleRoleSwitch('admin'); }} className="flex-1 py-1 text-[10px] rounded bg-[#111318] border border-[#292D35]">Admin</button>
+                    </div>
                   </div>
                 </>
               )}
             </div>
 
-            {/* Account */}
-            {currentUser ? (
-              <div className="hidden md:flex items-center gap-2 text-[11px]">
-                <span className="font-mono text-[#9297A1] max-w-[140px] truncate">
-                  {currentUser.name} · {currentUser.role}
-                </span>
-                <button
-                  onClick={handleLogout}
-                  className="px-2.5 py-1.5 rounded-lg border border-[#292D35] bg-[#08090B] text-[#9297A1] hover:text-[#F5F5F5] font-semibold"
-                >
-                  Sign out
-                </button>
-              </div>
-            ) : (
-              <Link
-                to="/login"
-                className="hidden md:inline-flex px-3 py-1.5 rounded-lg bg-[#3987E8] text-white text-[11px] font-bold"
+            {/* Desktop Demo Role Switcher (xl+ in header; available in dropdown on lg) */}
+            <div className="hidden xl:flex items-center border border-[#292D35] rounded-lg bg-[#08090B] overflow-hidden text-[11px] font-mono">
+              <button
+                onClick={() => handleRoleSwitch('visitor')}
+                className={`px-2.5 py-1.5 ${
+                  !currentUser ? 'bg-[#3987E8] text-white' : 'text-[#9297A1] hover:text-[#F5F5F5]'
+                }`}
               >
-                Sign in
-              </Link>
-            )}
+                Visitor
+              </button>
+              <button
+                onClick={() => handleRoleSwitch('member')}
+                className={`px-2.5 py-1.5 border-l border-[#292D35] ${
+                  currentUser?.role === 'member'
+                    ? 'bg-[#3987E8] text-white'
+                    : 'text-[#9297A1] hover:text-[#F5F5F5]'
+                }`}
+              >
+                Member
+              </button>
+              <button
+                onClick={() => handleRoleSwitch('admin')}
+                className={`px-2.5 py-1.5 border-l border-[#292D35] ${
+                  currentUser?.role === 'admin'
+                    ? 'bg-[#3987E8] text-white'
+                    : 'text-[#9297A1] hover:text-[#F5F5F5]'
+                }`}
+              >
+                Admin
+              </button>
+            </div>
           </div>
         </div>
       </header>
@@ -236,7 +261,7 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
           <div className="fixed inset-0 bg-black/75" onClick={() => setMobileWatchlistOpen(false)} />
           <div className="relative w-72 max-w-[85vw] bg-[#111318] border-r border-[#292D35] h-full z-10 flex flex-col">
             <div className="px-4 py-3 border-b border-[#292D35] flex items-center justify-between">
-              <span className="text-xs font-bold text-[#F5F5F5]">Market Watch</span>
+              <span className="text-xs font-bold text-[#F5F5F5]">Market Watch (Sample)</span>
               <button
                 onClick={() => setMobileWatchlistOpen(false)}
                 className="p-2 text-[#9297A1] hover:text-white"
@@ -257,12 +282,9 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
                     activeSymbol === s.symbol ? 'bg-[#3987E8]/15' : 'hover:bg-[#171A20]'
                   }`}
                 >
-                  <div className="flex items-center gap-2">
-                    <SymbolBadge symbol={s.symbol} size={20} />
-                    <div>
+                  <div>
                     <p className="text-xs font-bold text-[#F5F5F5]">{s.symbol}</p>
                     <p className="text-[11px] text-[#9297A1]">{s.market}</p>
-                    </div>
                   </div>
                   <div className="text-right font-mono">
                     <p className="text-xs text-[#F5F5F5]">{s.basePrice.toFixed(s.precision)}</p>
