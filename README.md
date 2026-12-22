@@ -29,9 +29,10 @@ until `AUTH_SECRET` is set.
 
 ## Deploy on Vercel (recommended frontend + serverless API)
 
-1. Import this repo in Vercel. `vercel.json` serves the existing live
-   UI file `pipforge_trading_chart_v7.html`, plus `api/*.js` serverless
-   functions. It does not replace that interface with the React app.
+1. Import this repo in the existing Vercel project. `vercel.json` keeps
+   the current Vite build, then copies `pipforge_trading_chart_v7.html`
+   to `dist/index.html` so the deployed interface stays the live HTML
+   UI. `api/*.js` remain the serverless functions.
 2. Create a KV store (Vercel KV / Upstash) and connect it to the
    project so `KV_REST_API_URL` and `KV_REST_API_TOKEN` are set.
    Serverless signup/login and the Nobody Meet polling signaling
