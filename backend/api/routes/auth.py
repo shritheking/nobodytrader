@@ -20,6 +20,7 @@ from services.auth_service import (
     get_auth_store,
     hash_password,
     issue_token,
+    password_needs_rehash,
     public_user,
     rate_limit,
     role_for_email,
@@ -46,6 +47,16 @@ class LoginPayload(BaseModel):
 
 class ChangePasswordPayload(BaseModel):
     current_password: str
+    new_password: str
+
+
+class ForgotPasswordPayload(BaseModel):
+    email: str
+
+
+class ResetPasswordPayload(BaseModel):
+    email: str
+    token: str
     new_password: str
 
 
@@ -154,6 +165,8 @@ def login(
         if user["status"] == "suspended":
             raise AuthError(403, "suspended", "This account is suspended.")
         user = sync_role(store, user)
+        if password_needs_rehash(user["password_hash"]):
+            user = store.update_user(user["id"], password_hash=hash_password(payload.password))
         return _session_response(request, store, user)
     except AuthError as exc:
         return _error(exc)
@@ -200,6 +213,63 @@ def change_password(
         if not verify_password(payload.current_password or "", user["password_hash"]):
             raise AuthError(401, "invalid_credentials", "Current password is incorrect.")
         validate_password(payload.new_password)
+        updated = store.update_user(
+            user["id"],
+            password_hash=hash_password(payload.new_password),
+            token_version=int(user["token_version"]) + 1,
+        )
+        store.revoke_user_sessions(user["id"])
+        return _session_response(request, store, updated)
+    except AuthError as exc:
+        return _error(exc)
+
+
+def _hash_reset_token(token: str) -> str:
+    import hashlib
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+@router.post("/forgot-password")
+def forgot_password(
+    payload: ForgotPasswordPayload,
+    request: Request,
+    store: AuthStore = Depends(get_auth_store),
+):
+    try:
+        email = (payload.email or "").strip().lower()
+        rate_limit(f"reset:{_client_key(request, email)}", limit=5)
+        user = store.get_by_email(email) if email else None
+        if user:
+            import secrets
+            import time
+
+            token = secrets.token_urlsafe(32)
+            store.create_password_reset(user["id"], _hash_reset_token(token), int(time.time()) + 1800)
+            # Delivery needs an email provider. The token is stored hashed and
+            # is never returned by this endpoint.
+        return {
+            "ok": True,
+            "message": "If that account exists, a reset link will be sent when email delivery is configured.",
+            "delivery": "pending",
+        }
+    except AuthError as exc:
+        return _error(exc)
+
+
+@router.post("/reset-password")
+def reset_password(
+    payload: ResetPasswordPayload,
+    request: Request,
+    store: AuthStore = Depends(get_auth_store),
+):
+    try:
+        email = (payload.email or "").strip().lower()
+        rate_limit(f"reset-confirm:{_client_key(request, email)}", limit=8)
+        validate_password(payload.new_password)
+        user = store.get_by_email(email)
+        consumed = store.consume_password_reset(_hash_reset_token(payload.token or ""))
+        if not user or not consumed or consumed["user_id"] != user["id"]:
+            raise AuthError(400, "invalid_reset", "This reset link is invalid or has expired.")
         updated = store.update_user(
             user["id"],
             password_hash=hash_password(payload.new_password),

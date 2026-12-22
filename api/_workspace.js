@@ -29,10 +29,10 @@ export const TRADES_SEED = [
 ];
 
 export const SESSIONS_SEED = [
-  { id: "ses-mon", day: "Mon", title: "London Open Breakdown", timeLabel: "07:30 UTC", instructor: "Mr Nobody", instructorRole: "Lead Institutional Mentor", category: "London Killzone", status: "UPCOMING", scheduledAt: "Mon • 07:30 UTC", durationMinutes: 90, description: "London Open Breakdown", requiredTier: "Free" },
-  { id: "ses-wed", day: "Wed", title: "NY Session Review", timeLabel: "17:30 UTC", instructor: "Mr Nobody", instructorRole: "Lead Institutional Mentor", category: "NY Open", status: "UPCOMING", scheduledAt: "Wed • 17:30 UTC", durationMinutes: 90, description: "NY Session Review", requiredTier: "Free" },
-  { id: "ses-fri", day: "Fri", title: "NFP Strategy Room", timeLabel: "12:00 UTC", instructor: "Mr Nobody", instructorRole: "Lead Institutional Mentor", category: "Risk & Psychology", status: "UPCOMING", scheduledAt: "Fri • 12:00 UTC", durationMinutes: 90, description: "NFP Strategy Room", requiredTier: "Free" },
-  { id: "ses-sat", day: "Sat", title: "Weekly Outlook & Q&A", timeLabel: "09:00 UTC", instructor: "Mr Nobody", instructorRole: "Lead Institutional Mentor", category: "SMC Breakdown", status: "UPCOMING", scheduledAt: "Sat • 09:00 UTC", durationMinutes: 90, description: "Weekly Outlook & Q&A", requiredTier: "Free" },
+  { id: "ses-mon", day: "Mon", title: "London Open Breakdown", timeLabel: "07:30 UTC", instructor: "Mr Nobody", instructorRole: "Lead Institutional Mentor", category: "London Killzone", status: "UPCOMING", scheduledAt: "Mon • 07:30 UTC", durationMinutes: 90, description: "London Open Breakdown", requiredTier: "Free", seatLimit: 20 },
+  { id: "ses-wed", day: "Wed", title: "NY Session Review", timeLabel: "17:30 UTC", instructor: "Mr Nobody", instructorRole: "Lead Institutional Mentor", category: "NY Open", status: "UPCOMING", scheduledAt: "Wed • 17:30 UTC", durationMinutes: 90, description: "NY Session Review", requiredTier: "Free", seatLimit: 20 },
+  { id: "ses-fri", day: "Fri", title: "NFP Strategy Room", timeLabel: "12:00 UTC", instructor: "Mr Nobody", instructorRole: "Lead Institutional Mentor", category: "Risk & Psychology", status: "UPCOMING", scheduledAt: "Fri • 12:00 UTC", durationMinutes: 90, description: "NFP Strategy Room", requiredTier: "Free", seatLimit: 20 },
+  { id: "ses-sat", day: "Sat", title: "Weekly Outlook & Q&A", timeLabel: "09:00 UTC", instructor: "Mr Nobody", instructorRole: "Lead Institutional Mentor", category: "SMC Breakdown", status: "UPCOMING", scheduledAt: "Sat • 09:00 UTC", durationMinutes: 90, description: "Weekly Outlook & Q&A", requiredTier: "Free", seatLimit: 20 },
 ];
 
 export const MARKET_SESSIONS_SEED = [
@@ -103,8 +103,8 @@ export async function readBody(req) {
 
 export function cors(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, x-admin-role, x-admin-key");
-  res.setHeader("Access-Control-Allow-Methods", "GET,POST,PATCH,OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, x-admin-key");
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,PATCH,DELETE,OPTIONS");
 }
 
 function meetingCode() {
@@ -196,12 +196,30 @@ export function authPayload(req) {
   }
 }
 
-export function isAdmin(req) {
-  const user = authPayload(req);
+export async function currentUser(req) {
+  const payload = authPayload(req);
+  if (!payload?.jti || !payload?.email) return null;
+  if (!kvConfigured()) return null;
+  const sessionRaw = await kv(["GET", `nt:session:${payload.jti}`]);
+  if (!sessionRaw) return null;
+  const userRaw = await kv(["GET", `nt:user:${payload.email}`]);
+  if (!userRaw) return null;
+  const user = JSON.parse(userRaw);
+  if (user.status === "suspended" || payload.tv !== user.tokenVersion) return null;
+  return user;
+}
+
+export async function isAdmin(req) {
+  const user = await currentUser(req);
   if (user?.role === "admin") return true;
   const key = String(req.headers?.["x-admin-key"] || "");
-  if (process.env.ADMIN_API_KEY && key && key === process.env.ADMIN_API_KEY) return true;
-  return String(req.headers?.["x-admin-role"] || "") === "admin";
+  return Boolean(process.env.ADMIN_API_KEY && key && key === process.env.ADMIN_API_KEY);
+}
+
+export function seatLimitOf(session) {
+  const fallback = Math.max(1, Number(process.env.SESSION_SEAT_LIMIT || 20) || 20);
+  const limit = Number(session?.seatLimit || fallback);
+  return Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : fallback;
 }
 
 export function notConfigured(res) {

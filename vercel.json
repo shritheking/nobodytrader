@@ -9,7 +9,10 @@
     { "source": "/api/market/candles", "destination": "/api/market?kind=candles" },
     { "source": "/api/market/quotes", "destination": "/api/market?kind=quotes" },
     { "source": "/api/sessions/market", "destination": "/api/sessions?kind=market" },
+    { "source": "/api/sessions/reservations", "destination": "/api/sessions?kind=mine" },
     { "source": "/api/sessions/:id/reserve", "destination": "/api/sessions?kind=reserve&id=:id" },
+    { "source": "/api/sessions/:id/reservations", "destination": "/api/sessions?kind=session-reservations&id=:id" },
+    { "source": "/api/sessions/:id", "destination": "/api/sessions?kind=one&id=:id" },
     { "source": "/((?!api/).*)", "destination": "/index.html" }
   ]
 }

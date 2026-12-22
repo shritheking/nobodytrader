@@ -14,6 +14,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("AUTH_DB_PATH", str(tmp_path / "auth.db"))
     monkeypatch.setenv("MEET_DB_PATH", str(tmp_path / "meet.db"))
     monkeypatch.setenv("WORKSPACE_DB_PATH", str(tmp_path / "workspace.db"))
+    monkeypatch.setenv("AUTH_DB_PATH", str(tmp_path / "auth.db"))
     monkeypatch.setenv("AUTH_SECRET", "test-secret-for-unit-tests-only")
     from services import workspace_store
     import services.meet_service as meet_service
@@ -99,9 +100,18 @@ def test_html_sessions_seed_market_and_reserve(client):
     assert len(listed["market"]) == 4
     assert {row["name"] for row in listed["market"]} == {"Sydney", "Tokyo", "London", "New York"}
 
-    reserved = client.post("/api/sessions/ses-wed/reserve", json={"user": "Trader"})
+    denied = client.post("/api/sessions/ses-wed/reserve")
+    assert denied.status_code == 401
+
+    signup = client.post(
+        "/api/auth/signup",
+        json={"email": "seat@example.com", "name": "Seat Holder", "password": "password123"},
+    )
+    assert signup.status_code == 201, signup.text
+    reserved = client.post("/api/sessions/ses-wed/reserve")
     assert reserved.status_code == 201
     assert reserved.json()["reservation"]["sessionId"] == "ses-wed"
+    assert "email" not in reserved.json()["reservation"]
 
     again = client.get("/api/sessions").json()
     assert again["sessions"][1]["id"] == "ses-wed"
@@ -118,7 +128,7 @@ def test_sessions_survive_store_reload(tmp_path, monkeypatch):
     meet_service._store = None
     meet_service._store_path = None
     store = workspace_store.get_workspace_store()
-    store.add_reservation("ses-mon", "Trader")
+    store.reserve_seat("ses-mon", "usr-reload", "Trader")
     workspace_store._store = None
     workspace_store._store_path = None
     reloaded = workspace_store.get_workspace_store()

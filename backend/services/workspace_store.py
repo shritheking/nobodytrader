@@ -47,8 +47,31 @@ class WorkspaceStore:
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
+        self._migrate_reservations()
         self._seed_if_empty()
         self._ensure_meet_rooms()
+
+    def _migrate_reservations(self) -> None:
+        with self._lock, self._conn:
+            cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(session_reservations)")
+            }
+            if "user_id" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE session_reservations ADD COLUMN user_id TEXT NOT NULL DEFAULT ''"
+                )
+            if "status" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE session_reservations ADD COLUMN status TEXT NOT NULL DEFAULT 'active'"
+                )
+            self._conn.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_reservation_user_session
+                ON session_reservations(session_id, user_id)
+                WHERE user_id != '' AND status = 'active'
+                """
+            )
 
     def _init_schema(self) -> None:
         with self._lock, self._conn:
@@ -97,7 +120,9 @@ class WorkspaceStore:
                 CREATE TABLE IF NOT EXISTS session_reservations (
                     id TEXT PRIMARY KEY,
                     session_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL DEFAULT '',
                     user_name TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'active',
                     created_at TEXT NOT NULL
                 );
                 """
@@ -267,6 +292,7 @@ class WorkspaceStore:
             "durationMinutes": int(data.get("durationMinutes") or 60),
             "description": data.get("description") or "",
             "requiredTier": data.get("requiredTier") or "Premium",
+            "seatLimit": int(data.get("seatLimit") or settings.session_seat_limit),
             "meetCode": generate_meeting_code(),
             "createdAt": now,
         }
@@ -345,29 +371,105 @@ class WorkspaceStore:
             )
         return row
 
-    def add_reservation(self, session_id: str, user_name: str) -> dict[str, Any]:
-        row = {
-            "id": f"rsv-{uuid.uuid4().hex[:12]}",
-            "sessionId": session_id,
-            "user": (user_name or "Trader")[:80],
-            "createdAt": _now_iso(),
-        }
-        with self._lock, self._conn:
-            self._conn.execute(
-                """
-                INSERT INTO session_reservations (id, session_id, user_name, created_at)
-                VALUES (?, ?, ?, ?)
-                """,
-                (row["id"], session_id, row["user"], row["createdAt"]),
-            )
-        return row
+    def seat_limit(self, session: dict[str, Any]) -> int:
+        try:
+            limit = int(session.get("seatLimit") or settings.session_seat_limit)
+        except (TypeError, ValueError):
+            limit = settings.session_seat_limit
+        return max(1, limit)
+
+    def reserve_seat(self, session_id: str, user_id: str, user_name: str) -> dict[str, Any]:
+        """Atomically reserve one seat. Raises ValueError with a stable code."""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                session_row = self._conn.execute(
+                    "SELECT payload FROM live_sessions WHERE id = ?", (session_id,)
+                ).fetchone()
+                if session_row is None:
+                    raise ValueError("not_found")
+                session = json.loads(session_row["payload"])
+                if session.get("status") == "COMPLETED":
+                    raise ValueError("completed")
+                existing = self._conn.execute(
+                    """
+                    SELECT id FROM session_reservations
+                    WHERE session_id = ? AND user_id = ? AND status = 'active'
+                    """,
+                    (session_id, user_id),
+                ).fetchone()
+                if existing:
+                    raise ValueError("duplicate")
+                taken = self._conn.execute(
+                    """
+                    SELECT COUNT(*) AS n FROM session_reservations
+                    WHERE session_id = ? AND status = 'active'
+                    """,
+                    (session_id,),
+                ).fetchone()["n"]
+                if taken >= self.seat_limit(session):
+                    raise ValueError("full")
+                row = {
+                    "id": f"rsv-{uuid.uuid4().hex[:12]}",
+                    "sessionId": session_id,
+                    "userId": user_id,
+                    "user": (user_name or "Trader")[:80],
+                    "status": "active",
+                    "createdAt": _now_iso(),
+                }
+                self._conn.execute(
+                    """
+                    INSERT INTO session_reservations
+                    (id, session_id, user_id, user_name, status, created_at)
+                    VALUES (?, ?, ?, ?, 'active', ?)
+                    """,
+                    (row["id"], session_id, user_id, row["user"], row["createdAt"]),
+                )
+                self._conn.execute("COMMIT")
+                return row
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def cancel_reservation(self, session_id: str, user_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    """
+                    SELECT id, session_id, user_id, user_name, created_at
+                    FROM session_reservations
+                    WHERE session_id = ? AND user_id = ? AND status = 'active'
+                    """,
+                    (session_id, user_id),
+                ).fetchone()
+                if row is None:
+                    self._conn.execute("COMMIT")
+                    return None
+                self._conn.execute(
+                    "UPDATE session_reservations SET status = 'cancelled' WHERE id = ?",
+                    (row["id"],),
+                )
+                self._conn.execute("COMMIT")
+                return {
+                    "id": row["id"],
+                    "sessionId": row["session_id"],
+                    "userId": row["user_id"],
+                    "user": row["user_name"],
+                    "status": "cancelled",
+                    "createdAt": row["created_at"],
+                }
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
 
     def list_reservations(self, session_id: str) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT id, session_id, user_name, created_at
-                FROM session_reservations WHERE session_id = ?
+                SELECT id, session_id, user_id, user_name, status, created_at
+                FROM session_reservations
+                WHERE session_id = ? AND status = 'active'
                 ORDER BY created_at ASC
                 """,
                 (session_id,),
@@ -376,11 +478,61 @@ class WorkspaceStore:
             {
                 "id": r["id"],
                 "sessionId": r["session_id"],
+                "userId": r["user_id"],
                 "user": r["user_name"],
+                "status": r["status"],
                 "createdAt": r["created_at"],
             }
             for r in rows
         ]
+
+    def list_user_reservations(self, user_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT id, session_id, user_id, user_name, status, created_at
+                FROM session_reservations
+                WHERE user_id = ? AND status = 'active'
+                ORDER BY created_at DESC
+                """,
+                (user_id,),
+            ).fetchall()
+        out = []
+        for r in rows:
+            session = self.get_session(r["session_id"]) or {}
+            out.append({
+                "id": r["id"],
+                "sessionId": r["session_id"],
+                "title": session.get("title") or "",
+                "day": session.get("day") or "",
+                "timeLabel": session.get("timeLabel") or "",
+                "status": r["status"],
+                "createdAt": r["created_at"],
+            })
+        return out
+
+    def active_reservation_count(self, session_id: str) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT COUNT(*) AS n FROM session_reservations
+                WHERE session_id = ? AND status = 'active'
+                """,
+                (session_id,),
+            ).fetchone()
+        return int(row["n"] if row else 0)
+
+    def update_session(self, session_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+        session = self.get_session(session_id)
+        if session is None:
+            return None
+        session.update(updates)
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE live_sessions SET payload = ?, updated_at = ? WHERE id = ?",
+                (_json(session), _now_iso(), session_id),
+            )
+        return session
 
 
 _store: WorkspaceStore | None = None

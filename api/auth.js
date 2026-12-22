@@ -11,7 +11,8 @@
 // cookie and returned as a bearer token for non-browser clients.
 // Roles: member by default; admin only for ADMIN_EMAILS allowlist emails.
 
-import { createHmac, pbkdf2Sync, randomBytes, timingSafeEqual, randomUUID } from "node:crypto";
+import { createHmac, pbkdf2Sync, randomBytes, timingSafeEqual, randomUUID, createHash } from "node:crypto";
+import bcrypt from "bcryptjs";
 
 export const config = { api: { bodyParser: false } };
 
@@ -45,14 +46,16 @@ async function kv(command) {
 const b64url = (buf) => Buffer.from(buf).toString("base64url");
 
 function hashPassword(password) {
-  const salt = randomBytes(16);
-  const digest = pbkdf2Sync(password, salt, ITERATIONS, 32, "sha256");
-  return `pbkdf2_sha256$${ITERATIONS}$${b64url(salt)}$${b64url(digest)}`;
+  return bcrypt.hashSync(password, 12);
 }
 
 function verifyPassword(password, stored) {
   try {
-    const [scheme, iterations, salt, digest] = String(stored).split("$");
+    const value = String(stored || "");
+    if (value.startsWith("$2a$") || value.startsWith("$2b$") || value.startsWith("$2y$")) {
+      return bcrypt.compareSync(password, value);
+    }
+    const [scheme, iterations, salt, digest] = value.split("$");
     if (scheme !== "pbkdf2_sha256") return false;
     const candidate = pbkdf2Sync(
       password, Buffer.from(salt, "base64url"), Number(iterations), 32, "sha256",
@@ -62,6 +65,14 @@ function verifyPassword(password, stored) {
   } catch {
     return false;
   }
+}
+
+function passwordNeedsRehash(stored) {
+  return !String(stored || "").startsWith("$2");
+}
+
+function hashResetToken(token) {
+  return createHash("sha256").update(String(token)).digest("hex");
 }
 
 function sign(payload) {
@@ -89,9 +100,13 @@ function parseToken(token) {
 }
 
 function roleForEmail(email) {
+  const normalized = email.toLowerCase();
   const admins = (process.env.ADMIN_EMAILS || "")
     .split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
-  return admins.includes(email.toLowerCase()) ? "admin" : "member";
+  if (admins.includes(normalized)) return "admin";
+  const mentors = (process.env.MENTOR_EMAILS || "")
+    .split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+  return mentors.includes(normalized) ? "mentor" : "member";
 }
 
 function publicUser(user) {
@@ -198,7 +213,7 @@ export default async function handler(req, res) {
       const password = String(body.password || "");
       if (!EMAIL_RE.test(email)) return fail(res, 422, "invalid_email", "Enter a valid email address.");
       if (name.length < 2 || name.length > 80) return fail(res, 422, "invalid_name", "Enter your name (2-80 characters).");
-      if (password.length < 8 || password.length > 128) return fail(res, 422, "weak_password", "Password must be at least 8 characters.");
+      if (password.length < 8 || password.length > 72) return fail(res, 422, "weak_password", "Password must be 8 to 72 characters.");
       if (!(await rateLimit(req, "signup", email))) return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
       if (await kv(["GET", `nt:user:${email}`])) {
         return fail(res, 409, "email_exists", "An account with this email already exists. Please sign in.");
@@ -228,6 +243,7 @@ export default async function handler(req, res) {
       }
       if (user.status === "suspended") return fail(res, 403, "suspended", "This account is suspended.");
       user.role = roleForEmail(email);
+      if (passwordNeedsRehash(user.passwordHash)) user.passwordHash = hashPassword(String(body.password || ""));
       await kv(["SET", `nt:user:${email}`, JSON.stringify(user)]);
       return issueSession(res, user);
     }
@@ -253,10 +269,51 @@ export default async function handler(req, res) {
         return fail(res, 401, "invalid_credentials", "Current password is incorrect.");
       }
       const next = String(body.new_password || "");
-      if (next.length < 8 || next.length > 128) return fail(res, 422, "weak_password", "Password must be at least 8 characters.");
+      if (next.length < 8 || next.length > 72) return fail(res, 422, "weak_password", "Password must be 8 to 72 characters.");
       user.passwordHash = hashPassword(next);
       user.tokenVersion += 1; // invalidates every previously issued token
       await kv(["SET", `nt:user:${user.email}`, JSON.stringify(user)]);
+      return issueSession(res, user);
+    }
+
+    if (req.method === "POST" && action === "forgot-password") {
+      const body = await readBody(req);
+      const email = String(body.email || "").trim().toLowerCase();
+      if (!(await rateLimit(req, "reset", email))) return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
+      const raw = email ? await kv(["GET", `nt:user:${email}`]) : null;
+      if (raw) {
+        const token = randomBytes(32).toString("base64url");
+        await kv(["SET", `nt:reset:${email}`, JSON.stringify({
+          tokenHash: hashResetToken(token),
+          exp: Math.floor(Date.now() / 1000) + 1800,
+        }), "EX", 1800]);
+      }
+      return res.status(200).json({
+        ok: true,
+        delivery: "pending",
+        message: "If that account exists, a reset link will be sent when email delivery is configured.",
+      });
+    }
+
+    if (req.method === "POST" && action === "reset-password") {
+      const body = await readBody(req);
+      const email = String(body.email || "").trim().toLowerCase();
+      const token = String(body.token || "");
+      const next = String(body.new_password || "");
+      if (!(await rateLimit(req, "reset-confirm", email))) return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
+      if (next.length < 8 || next.length > 72) return fail(res, 422, "weak_password", "Password must be 8 to 72 characters.");
+      const resetRaw = await kv(["GET", `nt:reset:${email}`]);
+      const userRaw = await kv(["GET", `nt:user:${email}`]);
+      const reset = resetRaw ? JSON.parse(resetRaw) : null;
+      const user = userRaw ? JSON.parse(userRaw) : null;
+      if (!reset || !user || reset.exp <= Math.floor(Date.now() / 1000)
+        || reset.tokenHash !== hashResetToken(token)) {
+        return fail(res, 400, "invalid_reset", "This reset link is invalid or has expired.");
+      }
+      await kv(["DEL", `nt:reset:${email}`]);
+      user.passwordHash = hashPassword(next);
+      user.tokenVersion = Number(user.tokenVersion || 1) + 1;
+      await kv(["SET", `nt:user:${email}`, JSON.stringify(user)]);
       return issueSession(res, user);
     }
 

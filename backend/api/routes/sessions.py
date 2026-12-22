@@ -1,8 +1,8 @@
-"""Live sessions page backend: schedule, roster, persisted classroom chat.
+"""Live HTML sessions view: schedule, reservations, and admin management.
 
-Admin create/status updates accept a signed-in admin, ADMIN_API_KEY, or
-the existing demo admin header used by the admin dashboard. Classroom
-media still uses Nobody Meet signaling at /ws/meet/{code}.
+Students must sign in to reserve or cancel. Admins manage sessions and can
+list reservations. Public responses never include email addresses.
+The x-admin-role header is not accepted.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from config.settings import settings
-from services.meet_service import room_manager
+from services.auth_service import AuthError, rate_limit
 from services.workspace_seed import MARKET_SESSIONS_SEED, SESSION_CATEGORIES, SESSION_STATUSES
 from services.workspace_store import WorkspaceStore, get_workspace_store
 
@@ -22,28 +22,27 @@ router = APIRouter(tags=["Live Sessions Page"])
 
 class SessionCreatePayload(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
+    day: str = ""
+    timeLabel: str = ""
     instructor: str = "Mr Nobody"
     instructorRole: str = "Lead Institutional Mentor"
     category: str = "London Killzone"
     status: str = "UPCOMING"
     scheduledAt: str = ""
-    durationMinutes: int = Field(default=60, ge=5, le=1440)
+    durationMinutes: int = Field(default=90, ge=5, le=1440)
     description: str = ""
-    requiredTier: str = "Premium"
+    requiredTier: str = "Free"
+    seatLimit: int = Field(default=20, ge=1, le=500)
     recordingDuration: str | None = None
 
 
-class SessionStatusPayload(BaseModel):
-    status: str
-
-
-class ChatPayload(BaseModel):
-    user: str = Field(default="Trader", max_length=80)
-    text: str = Field(..., min_length=1, max_length=1000)
-
-
-class ReservationPayload(BaseModel):
-    user: str = Field(default="Trader", max_length=80)
+class SessionUpdatePayload(BaseModel):
+    status: str | None = None
+    title: str | None = Field(default=None, max_length=200)
+    day: str | None = None
+    timeLabel: str | None = None
+    seatLimit: int | None = Field(default=None, ge=1, le=500)
+    description: str | None = Field(default=None, max_length=2000)
 
 
 def _optional_user(request: Request):
@@ -59,31 +58,36 @@ def _optional_user(request: Request):
     return None
 
 
-def _require_admin(
-    request: Request,
-    x_admin_role: str | None,
-    x_admin_key: str | None,
-) -> None:
+def _require_user(request: Request) -> dict:
+    user = _optional_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Please sign in to continue.")
+    return user
+
+
+def _require_admin(request: Request, x_admin_key: str | None) -> dict | None:
     user = _optional_user(request)
     if user and user.get("role") == "admin":
-        return
+        return user
     if settings.admin_api_key and x_admin_key and hmac.compare_digest(x_admin_key, settings.admin_api_key):
-        return
-    # Demo admin dashboard still authenticates in PlatformContext, not
-    # via /api/auth. Keep that path working with the same header the
-    # FYERS admin panel already sends.
-    if x_admin_role == "admin":
-        return
+        return None
     raise HTTPException(status_code=403, detail="Administrator role required.")
 
 
-def _public_session(session: dict) -> dict:
+def _require_staff(request: Request) -> dict:
+    user = _require_user(request)
+    if user.get("role") not in ("admin", "mentor"):
+        raise HTTPException(status_code=403, detail="Mentor or administrator role required.")
+    return user
+
+
+def _public_session(session: dict, store: WorkspaceStore | None = None) -> dict:
     item = {
         "id": session["id"],
         "day": session.get("day") or "",
         "title": session["title"],
         "timeLabel": session.get("timeLabel") or session.get("scheduledAt") or "",
-        "instructor": session["instructor"],
+        "instructor": session.get("instructor") or "",
         "instructorRole": session.get("instructorRole") or "",
         "category": session.get("category") or "",
         "status": session.get("status") or "UPCOMING",
@@ -91,11 +95,29 @@ def _public_session(session: dict) -> dict:
         "durationMinutes": session.get("durationMinutes") or 60,
         "description": session.get("description") or "",
         "requiredTier": session.get("requiredTier") or "Free",
+        "seatLimit": int(session.get("seatLimit") or settings.session_seat_limit),
         "meetCode": session.get("meetCode"),
     }
+    if store is not None:
+        taken = store.active_reservation_count(session["id"])
+        item["seatsTaken"] = taken
+        item["seatsLeft"] = max(0, item["seatLimit"] - taken)
     if session.get("recordingDuration"):
         item["recordingDuration"] = session["recordingDuration"]
     return item
+
+
+def _public_reservation(row: dict) -> dict:
+    return {
+        "id": row["id"],
+        "sessionId": row.get("sessionId"),
+        "user": row.get("user") or "Trader",
+        "status": row.get("status") or "active",
+        "createdAt": row.get("createdAt"),
+        "title": row.get("title") or "",
+        "day": row.get("day") or "",
+        "timeLabel": row.get("timeLabel") or "",
+    }
 
 
 def _market_sessions_now() -> list[dict]:
@@ -117,14 +139,32 @@ def _market_sessions_now() -> list[dict]:
     return rows
 
 
+def _reserve_error(code: str) -> HTTPException:
+    mapping = {
+        "not_found": (404, "Session not found."),
+        "completed": (409, "This session is completed and cannot be reserved."),
+        "duplicate": (409, "You already reserved a seat for this session."),
+        "full": (409, "This session is full."),
+    }
+    status, message = mapping.get(code, (400, "Reservation could not be completed."))
+    return HTTPException(status_code=status, detail=message)
+
+
 @router.get("/api/sessions/market")
 def market_sessions():
     return {"ok": True, "sessions": _market_sessions_now()}
 
 
+@router.get("/api/sessions/reservations")
+def my_reservations(request: Request, store: WorkspaceStore = Depends(get_workspace_store)):
+    user = _require_user(request)
+    rows = [_public_reservation(row) for row in store.list_user_reservations(user["id"])]
+    return {"ok": True, "reservations": rows}
+
+
 @router.get("/api/sessions")
 def list_sessions(store: WorkspaceStore = Depends(get_workspace_store)):
-    sessions = [_public_session(s) for s in store.list_sessions()]
+    sessions = [_public_session(s, store) for s in store.list_sessions()]
     return {"ok": True, "sessions": sessions, "market": _market_sessions_now()}
 
 
@@ -133,21 +173,15 @@ def create_session(
     payload: SessionCreatePayload,
     request: Request,
     store: WorkspaceStore = Depends(get_workspace_store),
-    x_admin_role: str | None = Header(default=None),
     x_admin_key: str | None = Header(default=None),
 ):
-    _require_admin(request, x_admin_role, x_admin_key)
+    _require_admin(request, x_admin_key)
     if payload.status not in SESSION_STATUSES:
         raise HTTPException(status_code=422, detail="Invalid session status.")
     if payload.category not in SESSION_CATEGORIES:
         raise HTTPException(status_code=422, detail="Invalid session category.")
     session = store.add_session(payload.model_dump())
-    return {"ok": True, "session": _public_session(session)}
-
-
-@router.get("/api/sessions/roster")
-def sessions_roster(store: WorkspaceStore = Depends(get_workspace_store)):
-    return {"ok": True, "users": store.list_users()}
+    return {"ok": True, "session": _public_session(session, store)}
 
 
 @router.get("/api/sessions/{session_id}")
@@ -155,75 +189,81 @@ def get_session(session_id: str, store: WorkspaceStore = Depends(get_workspace_s
     session = store.get_session(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found.")
-    item = _public_session(session)
-    if item.get("meetCode"):
-        item["participantCount"] = room_manager.participant_count(item["meetCode"])
-    return {"ok": True, "session": item}
+    return {"ok": True, "session": _public_session(session, store)}
 
 
 @router.patch("/api/sessions/{session_id}")
 def patch_session(
     session_id: str,
-    payload: SessionStatusPayload,
+    payload: SessionUpdatePayload,
     request: Request,
     store: WorkspaceStore = Depends(get_workspace_store),
-    x_admin_role: str | None = Header(default=None),
     x_admin_key: str | None = Header(default=None),
 ):
-    _require_admin(request, x_admin_role, x_admin_key)
-    if payload.status not in SESSION_STATUSES:
+    _require_admin(request, x_admin_key)
+    updates = {k: v for k, v in payload.model_dump().items() if v is not None}
+    if "status" in updates and updates["status"] not in SESSION_STATUSES:
         raise HTTPException(status_code=422, detail="Invalid session status.")
-    session = store.update_session_status(session_id, payload.status)
+    session = store.update_session(session_id, updates)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found.")
-    return {"ok": True, "session": _public_session(session)}
-
-
-@router.get("/api/sessions/{session_id}/chat")
-def get_chat(session_id: str, store: WorkspaceStore = Depends(get_workspace_store)):
-    if store.get_session(session_id) is None:
-        raise HTTPException(status_code=404, detail="Session not found.")
-    return {"ok": True, "messages": store.list_chat(session_id)}
-
-
-@router.post("/api/sessions/{session_id}/chat", status_code=201)
-def post_chat(
-    session_id: str,
-    payload: ChatPayload,
-    store: WorkspaceStore = Depends(get_workspace_store),
-):
-    if store.get_session(session_id) is None:
-        raise HTTPException(status_code=404, detail="Session not found.")
-    message = store.add_chat(session_id, payload.user, payload.text)
-    return {"ok": True, "message": message}
+    return {"ok": True, "session": _public_session(session, store)}
 
 
 @router.post("/api/sessions/{session_id}/reserve", status_code=201)
 def reserve_session(
     session_id: str,
-    payload: ReservationPayload,
+    request: Request,
     store: WorkspaceStore = Depends(get_workspace_store),
 ):
+    user = _require_user(request)
+    if not session_id or len(session_id) > 64:
+        raise HTTPException(status_code=422, detail="Invalid session id.")
+    try:
+        rate_limit(f"reserve:{user['id']}", limit=20, window=900)
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+    try:
+        reservation = store.reserve_seat(session_id, user["id"], user.get("name") or "Trader")
+    except ValueError as exc:
+        raise _reserve_error(str(exc)) from exc
+    except Exception:
+        raise HTTPException(
+            status_code=502,
+            detail="Reservation could not be saved. Please try again.",
+        ) from None
+    return {"ok": True, "reservation": _public_reservation(reservation)}
+
+
+@router.delete("/api/sessions/{session_id}/reserve")
+def cancel_reservation(
+    session_id: str,
+    request: Request,
+    store: WorkspaceStore = Depends(get_workspace_store),
+):
+    user = _require_user(request)
+    if not session_id or len(session_id) > 64:
+        raise HTTPException(status_code=422, detail="Invalid session id.")
+    try:
+        rate_limit(f"cancel:{user['id']}", limit=20, window=900)
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
     if store.get_session(session_id) is None:
         raise HTTPException(status_code=404, detail="Session not found.")
-    reservation = store.add_reservation(session_id, payload.user)
-    return {"ok": True, "reservation": reservation}
+    cancelled = store.cancel_reservation(session_id, user["id"])
+    if cancelled is None:
+        raise HTTPException(status_code=404, detail="No active reservation to cancel.")
+    return {"ok": True, "reservation": _public_reservation(cancelled)}
 
 
-@router.get("/api/sessions/{session_id}/participants")
-def get_participants(session_id: str, store: WorkspaceStore = Depends(get_workspace_store)):
-    session = store.get_session(session_id)
-    if session is None:
+@router.get("/api/sessions/{session_id}/reservations")
+def session_reservations(
+    session_id: str,
+    request: Request,
+    store: WorkspaceStore = Depends(get_workspace_store),
+):
+    _require_staff(request)
+    if store.get_session(session_id) is None:
         raise HTTPException(status_code=404, detail="Session not found.")
-    live = []
-    code = session.get("meetCode")
-    if code:
-        room = room_manager.rooms.get(code)
-        if room:
-            live = room.participants()
-    return {
-        "ok": True,
-        "users": store.list_users(),
-        "live": live,
-        "meetCode": code,
-    }
+    rows = [_public_reservation(row) for row in store.list_reservations(session_id)]
+    return {"ok": True, "reservations": rows}

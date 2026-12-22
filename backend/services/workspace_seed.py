@@ -288,6 +288,7 @@ SESSIONS_SEED = [
         "durationMinutes": 90,
         "description": "London Open Breakdown",
         "requiredTier": "Free",
+        "seatLimit": 20,
     },
     {
         "id": "ses-wed",
@@ -302,6 +303,7 @@ SESSIONS_SEED = [
         "durationMinutes": 90,
         "description": "NY Session Review",
         "requiredTier": "Free",
+        "seatLimit": 20,
     },
     {
         "id": "ses-fri",
@@ -316,6 +318,7 @@ SESSIONS_SEED = [
         "durationMinutes": 90,
         "description": "NFP Strategy Room",
         "requiredTier": "Free",
+        "seatLimit": 20,
     },
     {
         "id": "ses-sat",
@@ -330,6 +333,7 @@ SESSIONS_SEED = [
         "durationMinutes": 90,
         "description": "Weekly Outlook & Q&A",
         "requiredTier": "Free",
+        "seatLimit": 20,
     },
 ]
 

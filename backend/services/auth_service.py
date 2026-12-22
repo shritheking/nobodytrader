@@ -1,6 +1,7 @@
 """Real user authentication backend (signup/login/sessions).
 
-- Passwords: PBKDF2-HMAC-SHA256 with a per-user random salt (stdlib only).
+- Passwords: bcrypt (cost 12). Legacy PBKDF2 hashes still verify and are
+  upgraded to bcrypt on the next successful login.
 - Sessions: HMAC-SHA256 signed, expiring tokens (``AUTH_SECRET`` env) backed
   by a server-side session table so logout / password change can revoke.
 - Storage: SQLite at ``AUTH_DB_PATH`` (default ``backend/auth.db``,
@@ -22,6 +23,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+
+import bcrypt
 import json
 import os
 import re
@@ -68,29 +71,31 @@ def _b64url_decode(text: str) -> bytes:
 
 # ---------------------------------------------------------------- passwords
 def hash_password(password: str) -> str:
-    salt = secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac(
-        "sha256", password.encode("utf-8"), salt, PBKDF2_ITERATIONS
-    )
-    return "pbkdf2_sha256${}${}${}".format(
-        PBKDF2_ITERATIONS, _b64url(salt), _b64url(digest)
-    )
+    digest = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=12))
+    return digest.decode("ascii")
 
 
 def verify_password(password: str, stored: str) -> bool:
     try:
+        raw = password.encode("utf-8")
+        if stored.startswith("$2a$") or stored.startswith("$2b$") or stored.startswith("$2y$"):
+            return bcrypt.checkpw(raw, stored.encode("ascii"))
         scheme, iterations, salt_b64, digest_b64 = stored.split("$", 3)
         if scheme != "pbkdf2_sha256":
             return False
         digest = hashlib.pbkdf2_hmac(
             "sha256",
-            password.encode("utf-8"),
+            raw,
             _b64url_decode(salt_b64),
             int(iterations),
         )
         return hmac.compare_digest(_b64url(digest), digest_b64)
     except Exception:
         return False
+
+
+def password_needs_rehash(stored: str) -> bool:
+    return not str(stored).startswith("$2")
 
 
 # ------------------------------------------------------------------- secret
@@ -149,6 +154,13 @@ class AuthStore:
                     user_id TEXT NOT NULL,
                     expires_at INTEGER NOT NULL,
                     revoked INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS password_resets (
+                    token_hash TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    used INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 );
                 """
@@ -228,6 +240,33 @@ class AuthStore:
                 "UPDATE sessions SET revoked = 1 WHERE jti = ?", (jti,)
             )
 
+    def create_password_reset(self, user_id: str, token_hash: str, expires_at: int):
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE password_resets SET used = 1 WHERE user_id = ? AND used = 0",
+                (user_id,),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO password_resets (token_hash, user_id, expires_at, used, created_at)
+                VALUES (?, ?, ?, 0, ?)
+                """,
+                (token_hash, user_id, expires_at, _now_iso()),
+            )
+
+    def consume_password_reset(self, token_hash: str):
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT * FROM password_resets WHERE token_hash = ?", (token_hash,)
+            ).fetchone()
+            if not row or row["used"] or row["expires_at"] <= _now():
+                return None
+            self._conn.execute(
+                "UPDATE password_resets SET used = 1 WHERE token_hash = ?",
+                (token_hash,),
+            )
+        return dict(row)
+
     def revoke_user_sessions(self, user_id: str, except_jti: str | None = None):
         with self._lock, self._conn:
             if except_jti:
@@ -297,11 +336,16 @@ def verify_token(store: AuthStore, token: str) -> dict[str, Any]:
 
 # --------------------------------------------------------------------- roles
 def role_for_email(email: str) -> str:
-    return "admin" if email.lower() in settings.admin_emails else "member"
+    normalized = email.lower()
+    if normalized in settings.admin_emails:
+        return "admin"
+    if normalized in settings.mentor_emails:
+        return "mentor"
+    return "member"
 
 
 def sync_role(store: AuthStore, user: dict[str, Any]) -> dict[str, Any]:
-    """ADMIN_EMAILS allowlist is authoritative for the admin role."""
+    """ADMIN_EMAILS and MENTOR_EMAILS allowlists are authoritative for roles."""
     wanted = role_for_email(user["email"])
     if user["role"] != wanted:
         updated = store.update_user(user["id"], role=wanted)
@@ -344,9 +388,9 @@ def validate_signup(email: str, name: str, password: str) -> tuple[str, str]:
 
 
 def validate_password(password: str) -> None:
-    if not password or len(password) < 8 or len(password) > 128:
+    if not password or len(password) < 8 or len(password) > 72:
         raise AuthError(
-            422, "weak_password", "Password must be at least 8 characters."
+            422, "weak_password", "Password must be 8 to 72 characters."
         )
 
 
