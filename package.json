@@ -8,7 +8,7 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "build:mobile": "npm run build && cap sync",
+    "build:mobile": "cap sync",
     "android:sync": "npm run build:mobile",
     "android:apk": "npm run build:mobile && cd android && ./gradlew assembleDebug",
     "ios:sync": "npm run build:mobile"

@@ -1,13 +1,17 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
+const LIVE_SITE = 'https://nobodytrader.vercel.app';
+
 const config: CapacitorConfig = {
   appId: 'com.mrnobody.trader',
   appName: 'MR NOBODY TRADER',
-  webDir: 'dist',
+  webDir: 'mobile-web',
   backgroundColor: '#08090B',
   server: {
+    url: LIVE_SITE,
     androidScheme: 'https',
     iosScheme: 'https',
+    allowNavigation: ['nobodytrader.vercel.app', '*.vercel.app'],
   },
   plugins: {
     SplashScreen: {

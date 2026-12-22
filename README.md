@@ -10,8 +10,8 @@ Market data is near-live and may be delayed by source/exchange. It is
 for education and analysis only — not FYERS tick data and not order
 execution.
 
-Android and iOS apps wrap this same web UI and logo. See [MOBILE.md](MOBILE.md)
-for build and install steps.
+Android and iOS apps open the live website at https://nobodytrader.vercel.app
+and use the existing logo. See [MOBILE.md](MOBILE.md) for build and install steps.
 
 ## Local development
 
