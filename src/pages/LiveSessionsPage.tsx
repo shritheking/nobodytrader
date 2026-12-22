@@ -16,11 +16,21 @@ import {
 } from 'lucide-react';
 import { TerminalShell } from '../components/layout/TerminalShell';
 import { usePlatform } from '../context/PlatformContext';
-import type { LiveSession } from '../types';
+import type { LiveSession, UserProfile } from '../types';
+import { ClassroomClient } from '../services/sessions/classroomClient';
+import {
+  fetchSessionChat,
+  fetchSessionRoster,
+  fetchSessions,
+  postSessionChat,
+  type ClassroomSession,
+} from '../services/sessions/sessionsApi';
 
 export const LiveSessionsPage: React.FC = () => {
-  const { sessions, users, currentUser } = usePlatform();
-  const [selectedId, setSelectedId] = useState<string>(sessions[0]?.id ?? '');
+  const { sessions: demoSessions, users: demoUsers, currentUser } = usePlatform();
+  const [sessions, setSessions] = useState<ClassroomSession[]>(demoSessions);
+  const [users, setUsers] = useState<UserProfile[]>(demoUsers);
+  const [selectedId, setSelectedId] = useState<string>(demoSessions[0]?.id ?? '');
   const [filter, setFilter] = useState<'ALL' | LiveSession['status']>('ALL');
 
   // WebRTC / Classroom controls state
@@ -37,8 +47,14 @@ export const LiveSessionsPage: React.FC = () => {
 
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const camStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
+  const classroomRef = useRef<ClassroomClient | null>(null);
+  const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const iceServersRef = useRef<RTCIceServer[]>([{ urls: 'stun:stun.l.google.com:19302' }]);
+  const [remoteActive, setRemoteActive] = useState(false);
 
   const [sessionChat, setSessionChat] = useState([
     { id: 'sc-1', user: 'Karthik Selvam', text: 'Watching London open liquidity sweep at 1.0860.' },
@@ -48,6 +64,40 @@ export const LiveSessionsPage: React.FC = () => {
 
   const activeSession = sessions.find((s) => s.id === selectedId) ?? sessions[0];
   const filteredSessions = sessions.filter((s) => filter === 'ALL' || s.status === filter);
+
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      const [nextSessions, nextUsers] = await Promise.all([fetchSessions(), fetchSessionRoster()]);
+      if (!active) return;
+      if (nextSessions && nextSessions.length > 0) {
+        setSessions(nextSessions);
+        setSelectedId((prev) => (nextSessions.some((s) => s.id === prev) ? prev : nextSessions[0].id));
+      }
+      if (nextUsers && nextUsers.length > 0) setUsers(nextUsers);
+    }
+    load();
+    const timer = window.setInterval(load, 10000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!activeSession?.id) return;
+    let active = true;
+    async function loadChat() {
+      const messages = await fetchSessionChat(activeSession.id);
+      if (active && messages) setSessionChat(messages);
+    }
+    loadChat();
+    const timer = window.setInterval(loadChat, 4000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [activeSession?.id]);
 
   const stopTracks = (stream: MediaStream | null) => {
     stream?.getTracks().forEach((t) => t.stop());
@@ -77,6 +127,9 @@ export const LiveSessionsPage: React.FC = () => {
       const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: micOn });
       camStreamRef.current = stream;
       if (localVideoRef.current) localVideoRef.current.srcObject = stream;
+      peersRef.current.forEach((pc) => {
+        stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+      });
       setCamOn(true);
     } catch {
       setMediaError('Camera permission denied or no camera device detected.');
@@ -119,6 +172,9 @@ export const LiveSessionsPage: React.FC = () => {
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
       screenStreamRef.current = stream;
       if (screenVideoRef.current) screenVideoRef.current.srcObject = stream;
+      peersRef.current.forEach((pc) => {
+        stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+      });
       stream.getVideoTracks()[0]?.addEventListener('ended', () => {
         setIsSharing(false);
       });
@@ -130,13 +186,119 @@ export const LiveSessionsPage: React.FC = () => {
 
   const handleChatSend = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!chatInput.trim()) return;
-    setSessionChat((prev) => [
-      ...prev,
-      { id: `sc-${Date.now()}`, user: currentUser?.name ?? 'Trader', text: chatInput.trim() },
-    ]);
+    if (!chatInput.trim() || !activeSession?.id) return;
+    const text = chatInput.trim();
+    const user = currentUser?.name ?? 'Trader';
     setChatInput('');
+    void postSessionChat(activeSession.id, user, text).then((saved) => {
+      if (saved) {
+        setSessionChat((prev) => (prev.some((m) => m.id === saved.id) ? prev : [...prev, saved]));
+      } else {
+        setSessionChat((prev) => [...prev, { id: `sc-${Date.now()}`, user, text }]);
+      }
+    });
+    classroomRef.current?.send({ type: 'chat', text });
   };
+
+  useEffect(() => {
+    const code = activeSession?.meetCode;
+    if (!inMeeting || !code) return;
+    const client = new ClassroomClient();
+    classroomRef.current = client;
+    const peers = peersRef.current;
+
+    const attachRemote = (stream: MediaStream) => {
+      if (remoteVideoRef.current) remoteVideoRef.current.srcObject = stream;
+      if (remoteAudioRef.current) {
+        remoteAudioRef.current.srcObject = stream;
+        remoteAudioRef.current.muted = false;
+      }
+      setRemoteActive(true);
+    };
+
+    const ensurePeer = (peerId: string) => {
+      let pc = peers.get(peerId);
+      if (pc) return pc;
+      pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
+      peers.set(peerId, pc);
+      pc.onicecandidate = (evt) => {
+        if (evt.candidate) client.send({ type: 'ice', to: peerId, payload: evt.candidate });
+      };
+      pc.ontrack = (evt) => {
+        const stream = evt.streams[0] ?? new MediaStream([evt.track]);
+        attachRemote(stream);
+      };
+      const local = camStreamRef.current ?? screenStreamRef.current;
+      local?.getTracks().forEach((track) => pc?.addTrack(track, local));
+      return pc;
+    };
+
+    client.onMessage = (message) => {
+      const type = String(message.type || '');
+      if (type === 'welcome') {
+        const ice = message.iceServers;
+        if (Array.isArray(ice)) iceServersRef.current = ice as RTCIceServer[];
+        const participants = Array.isArray(message.participants) ? message.participants : [];
+        for (const peer of participants as { peerId?: string }[]) {
+          if (!peer.peerId) continue;
+          const pc = ensurePeer(peer.peerId);
+          void pc.createOffer().then((offer) => {
+            void pc.setLocalDescription(offer);
+            client.send({ type: 'offer', to: peer.peerId, payload: offer });
+          });
+        }
+      } else if (type === 'offer' && typeof message.from === 'string') {
+        const pc = ensurePeer(message.from);
+        void pc.setRemoteDescription(message.payload as RTCSessionDescriptionInit).then(async () => {
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          client.send({ type: 'answer', to: message.from, payload: answer });
+        });
+      } else if (type === 'answer' && typeof message.from === 'string') {
+        const pc = peers.get(message.from);
+        if (pc) void pc.setRemoteDescription(message.payload as RTCSessionDescriptionInit);
+      } else if (type === 'ice' && typeof message.from === 'string') {
+        const pc = peers.get(message.from);
+        if (pc && message.payload) void pc.addIceCandidate(message.payload as RTCIceCandidateInit);
+      } else if (type === 'chat' && typeof message.text === 'string') {
+        setSessionChat((prev) => [
+          ...prev,
+          {
+            id: `sc-${Date.now()}-${String(message.from || '')}`,
+            user: String(message.name || 'Trader'),
+            text: String(message.text),
+          },
+        ]);
+      } else if (type === 'peer-left' && typeof message.peerId === 'string') {
+        peers.get(message.peerId)?.close();
+        peers.delete(message.peerId);
+        if (peers.size === 0) setRemoteActive(false);
+      }
+    };
+
+    void client.join(code, currentUser?.name ?? 'Trader');
+    return () => {
+      client.leave();
+      classroomRef.current = null;
+      peers.forEach((pc) => pc.close());
+      peers.clear();
+      setRemoteActive(false);
+    };
+  }, [activeSession?.meetCode, inMeeting, currentUser?.name]);
+
+  useEffect(() => {
+    classroomRef.current?.send({
+      type: 'presence',
+      mic: micOn,
+      cam: camOn,
+      hand: handRaised,
+      sharing: isSharing,
+    });
+  }, [micOn, camOn, handRaised, isSharing]);
+
+  useEffect(() => {
+    if (remoteAudioRef.current) remoteAudioRef.current.muted = !speakerOn;
+  }, [speakerOn]);
 
   return (
     <TerminalShell>
@@ -191,6 +353,13 @@ export const LiveSessionsPage: React.FC = () => {
                     muted
                     className="w-full h-full object-cover"
                   />
+                ) : remoteActive ? (
+                  <video
+                    ref={remoteVideoRef}
+                    autoPlay
+                    playsInline
+                    className="w-full h-full object-cover"
+                  />
                 ) : (
                   <div className="space-y-2 max-w-md">
                     <div className="w-16 h-16 mx-auto rounded-full bg-[#171A20] border border-[#292D35] flex items-center justify-center text-lg font-bold text-[#3987E8]">
@@ -206,6 +375,7 @@ export const LiveSessionsPage: React.FC = () => {
                   </div>
                 )}
               </div>
+              <audio ref={remoteAudioRef} autoPlay className="hidden" />
 
               {/* Participant Strip */}
               <div className="p-2.5 bg-[#08090B] border-t border-[#292D35] flex gap-2 overflow-x-auto">
@@ -312,6 +482,7 @@ export const LiveSessionsPage: React.FC = () => {
                     setCamOn(false);
                     setIsSharing(false);
                     setInMeeting(false);
+                    classroomRef.current?.leave();
                   }}
                   aria-label="Leave Classroom"
                   className="min-w-[44px] min-h-[44px] px-3 rounded-lg bg-[#E05D66] text-white text-xs font-semibold inline-flex items-center gap-1.5"

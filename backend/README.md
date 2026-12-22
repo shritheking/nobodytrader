@@ -47,6 +47,34 @@ Correctness behaviour:
 The FYERS endpoints (`/api/market/*`, `/api/fyers/*`, `/ws/market-data`)
 are unchanged; their candle normalizer now also drops invalid OHLC rows.
 
+## Charts page and live sessions page
+
+These endpoints back `/charts` and `/sessions` (`/app/sessions`). Other
+pages keep their in-memory demo data.
+
+SQLite file: `WORKSPACE_DB_PATH` (default `backend/workspace.db`). Give
+the FastAPI host a persistent disk. SQLite is not durable on Vercel;
+the matching `api/charts/*` and `api/sessions*` functions use KV.
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/charts/watchlist` | public | Watchlist specs + prices (FYERS, delayed public quotes, or labeled sample) |
+| GET | `/api/charts/candles?symbol=&timeframe=` | public | FYERS candles, else delayed public candles, else labeled sample miss |
+| GET | `/api/charts/trades` | public | Persisted simulated trade history |
+| POST | `/api/charts/trades` | public | Persist a simulated journal trade (not live orders) |
+| GET | `/api/charts/positions` | public | Simulated positions (no live execution) |
+| GET | `/api/charts/orders` | public | Simulated pending orders (no live execution) |
+| GET | `/api/sessions` | public | Classroom schedule |
+| POST | `/api/sessions` | admin | Create a session |
+| PATCH | `/api/sessions/{id}` | admin | Update DEMO_STREAM / UPCOMING / COMPLETED |
+| GET | `/api/sessions/roster` | public | Classroom participant roster |
+| GET/POST | `/api/sessions/{id}/chat` | public | Persisted classroom chat |
+| GET | `/api/sessions/{id}/participants` | public | Roster + live Nobody Meet peers |
+| WS | `/ws/meet/{code}` | cookie/guest | Existing Nobody Meet signaling for the classroom |
+
+If live FYERS data is unavailable the charts responses set `"sample"` or
+`"delayed"` and a note; they do not claim the feed is live.
+
 ## Auth backend (login / signup)
 
 `services/auth_service.py` + `api/routes/auth.py`. Users and sessions in

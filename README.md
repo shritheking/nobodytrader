@@ -83,11 +83,17 @@ ALLOWED_ORIGINS=https://your-site.example \
 uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
+The `/charts` and `/sessions` pages read persistent backend data
+(`/api/charts/*`, `/api/sessions*`). Other pages stay on the client demo
+store. Classroom media uses Nobody Meet signaling (`/ws/meet/{code}` or
+the Vercel polling fallback).
+
 Persistence warnings:
 
-- FastAPI auth/meetings use SQLite (`AUTH_DB_PATH`, `MEET_DB_PATH`).
-  Give the host a persistent disk/volume, or data is lost on restart.
-  SQLite is **not** durable on Vercel — that is why serverless uses KV.
+- FastAPI auth/meetings/workspace data use SQLite (`AUTH_DB_PATH`,
+  `MEET_DB_PATH`, `WORKSPACE_DB_PATH`). Give the host a persistent
+  disk/volume, or data is lost on restart. SQLite is **not** durable on
+  Vercel — that is why serverless uses KV.
 - FastAPI SQLite accounts and Vercel KV accounts are separate stores
   and do not sync automatically. Pick one auth backend per deployment,
   or migrate to a shared Postgres later.

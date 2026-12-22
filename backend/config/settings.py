@@ -81,6 +81,11 @@ class Settings:
         return os.getenv("MEET_DB_PATH", "").strip() or default
 
     @property
+    def workspace_db_path(self) -> str:
+        default = str(Path(__file__).resolve().parent.parent / "workspace.db")
+        return os.getenv("WORKSPACE_DB_PATH", "").strip() or default
+
+    @property
     def turn_urls(self) -> list[str]:
         raw = os.getenv("TURN_URLS", "")
         return [u.strip() for u in raw.split(",") if u.strip()]

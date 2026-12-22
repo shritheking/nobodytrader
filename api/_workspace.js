@@ -1,0 +1,189 @@
+// Shared KV helpers for charts + sessions serverless routes.
+// Files starting with _ are not exposed as Vercel routes.
+
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+
+export const WATCHLIST_SEED = [
+  { symbol: "NIFTY 50", fyersSymbol: "NSE:NIFTY50-INDEX", tvTicker: "NSE:NIFTY", name: "NSE NIFTY 50 Index", market: "Indices", basePrice: 24310.0, precision: 2, spread: "NSE Index", pipSize: 1.0, session: "NSE 09:15–15:30 IST" },
+  { symbol: "BANKNIFTY", fyersSymbol: "NSE:NIFTYBANK-INDEX", tvTicker: "NSE:BANKNIFTY", name: "NSE Bank NIFTY Index", market: "Indices", basePrice: 52180.0, precision: 2, spread: "NSE Index", pipSize: 1.0, session: "NSE 09:15–15:30 IST" },
+  { symbol: "FINNIFTY", fyersSymbol: "NSE:FINNIFTY-INDEX", tvTicker: "NSE:CNXFINANCE", name: "NSE FinNIFTY Index", market: "Indices", basePrice: 23640.0, precision: 2, spread: "NSE Index", pipSize: 1.0, session: "NSE 09:15–15:30 IST" },
+  { symbol: "SENSEX", fyersSymbol: "BSE:SENSEX-INDEX", tvTicker: "BSE:SENSEX", name: "BSE SENSEX Index", market: "Indices", basePrice: 80120.0, precision: 2, spread: "BSE Index", pipSize: 1.0, session: "BSE 09:15–15:30 IST" },
+  { symbol: "RELIANCE", fyersSymbol: "NSE:RELIANCE-EQ", tvTicker: "NSE:RELIANCE", name: "Reliance Industries Ltd", market: "NSE Stocks", basePrice: 1295.4, precision: 2, spread: "NSE EQ", pipSize: 0.05, session: "NSE 09:15–15:30 IST" },
+  { symbol: "TCS", fyersSymbol: "NSE:TCS-EQ", tvTicker: "NSE:TCS", name: "Tata Consultancy Services", market: "NSE Stocks", basePrice: 4185.0, precision: 2, spread: "NSE EQ", pipSize: 0.05, session: "NSE 09:15–15:30 IST" },
+  { symbol: "HDFCBANK", fyersSymbol: "NSE:HDFCBANK-EQ", tvTicker: "NSE:HDFCBANK", name: "HDFC Bank Ltd", market: "NSE Stocks", basePrice: 1742.5, precision: 2, spread: "NSE EQ", pipSize: 0.05, session: "NSE 09:15–15:30 IST" },
+  { symbol: "USD/INR", fyersSymbol: "NSE:USDINR-CD", tvTicker: "FX_IDC:USDINR", name: "US Dollar / Indian Rupee", market: "Currency", basePrice: 84.425, precision: 4, spread: "NSE CDS", pipSize: 0.0025, session: "09:00–17:00 IST" },
+  { symbol: "GOLD", fyersSymbol: "MCX:GOLD-FUT", tvTicker: "OANDA:XAUUSD", name: "MCX Gold Futures", market: "Commodities", basePrice: 76850.0, precision: 2, spread: "MCX", pipSize: 1.0, session: "09:00–23:30 IST" },
+  { symbol: "CRUDEOIL", fyersSymbol: "MCX:CRUDEOIL-FUT", tvTicker: "MCX:CRUDEOIL1!", name: "MCX Crude Oil Futures", market: "Commodities", basePrice: 5890.0, precision: 2, spread: "MCX", pipSize: 1.0, session: "09:00–23:30 IST" },
+  { symbol: "EUR/USD", fyersSymbol: null, tvTicker: "FX:EURUSD", name: "Euro / US Dollar", market: "Forex", basePrice: 1.0842, precision: 5, spread: "0.2 pips", pipSize: 0.0001, session: "London / NY" },
+  { symbol: "GBP/USD", fyersSymbol: null, tvTicker: "FX:GBPUSD", name: "British Pound / US Dollar", market: "Forex", basePrice: 1.2665, precision: 5, spread: "0.4 pips", pipSize: 0.0001, session: "London / NY" },
+  { symbol: "XAU/USD", fyersSymbol: null, tvTicker: "OANDA:XAUUSD", name: "Gold / US Dollar", market: "Forex", basePrice: 2654.2, precision: 2, spread: "1.8 pips", pipSize: 0.1, session: "NY / London" },
+];
+
+export const TRADES_SEED = [
+  { id: "trd-1", challengeId: "chg-50k", pair: "EUR/USD", direction: "BUY", lotSize: 1.25, entryPrice: 1.082, stopLoss: 1.08, takeProfit: 1.087, riskPercent: 0.5, pnl: 625, rrRatio: 2.5, setupTag: "M15 Order Block + Liquidity Sweep", session: "London", date: "2026-11-24", notes: "Clean sweep of Asian Low followed by M5 BOS." },
+  { id: "trd-2", challengeId: "chg-50k", pair: "GBP/USD", direction: "SELL", lotSize: 1.0, entryPrice: 1.268, stopLoss: 1.2705, takeProfit: 1.262, riskPercent: 0.5, pnl: -250, rrRatio: 2.4, setupTag: "NY FVG Mitigation", session: "New York", date: "2026-11-25", notes: "Stopped out on high-impact USD news spike." },
+  { id: "trd-3", challengeId: "chg-50k", pair: "XAU/USD", direction: "BUY", lotSize: 0.5, entryPrice: 2642.0, stopLoss: 2637.0, takeProfit: 2655.0, riskPercent: 0.5, pnl: 650, rrRatio: 2.6, setupTag: "ICT Silver Bullet", session: "New York", date: "2026-11-26", notes: "Entered on 5m FVG retrace after SMT divergence." },
+  { id: "trd-4", challengeId: "chg-50k", pair: "EUR/USD", direction: "SELL", lotSize: 1.5, entryPrice: 1.089, stopLoss: 1.0915, takeProfit: 1.083, riskPercent: 0.75, pnl: 900, rrRatio: 2.4, setupTag: "PDH Sweep + CHoCH", session: "London", date: "2026-11-27", notes: "High-conviction London Killzone continuation." },
+  { id: "trd-5", challengeId: "chg-50k", pair: "USD/JPY", direction: "BUY", lotSize: 2.2, entryPrice: 151.4, stopLoss: 151.05, takeProfit: 152.1, riskPercent: 1.4, pnl: -700, rrRatio: 2.0, setupTag: "Impulse Chase (Rule Breach)", session: "Asia", date: "2026-11-28", notes: "Over-sized position outside killzone.", ruleViolation: "Risk exceeded 1.0% max per-trade limit (1.4%)" },
+  { id: "trd-6", challengeId: "chg-50k", pair: "XAU/USD", direction: "BUY", lotSize: 0.6, entryPrice: 2658.0, stopLoss: 2652.0, takeProfit: 2673.0, riskPercent: 0.72, pnl: 900, rrRatio: 2.5, setupTag: "H1 Breaker + FVG", session: "New York", date: "2026-12-01", notes: "Followed checklist after reviewing Friday AI report." },
+];
+
+export const SESSIONS_SEED = [
+  { id: "ses-1", title: "London Killzone Liquidity & SMC Execution (Demo Preview)", instructor: "Mr Nobody", instructorRole: "Lead Institutional Mentor", category: "London Killzone", status: "DEMO_STREAM", scheduledAt: "Today • 13:30 IST", durationMinutes: 75, description: "Interactive session player preview. Connect Mux, LiveKit, or YouTube Live in production to broadcast real-time London Open markups.", requiredTier: "Premium" },
+  { id: "ses-2", title: "New York Open: ICT Silver Bullet & DXY SMT (Tamil + English)", instructor: "Mr Nobody", instructorRole: "Lead Institutional Mentor", category: "NY Open", status: "UPCOMING", scheduledAt: "Tomorrow • 18:45 IST", durationMinutes: 60, description: "Live market structure breakdown covering NFP week liquidity pools, Fair Value Gaps, and strict 1:2+ R:R trade planning.", requiredTier: "Premium" },
+  { id: "ses-3", title: "NIFTY & BANKNIFTY Institutional Orderflow Mastery", instructor: "Karthik Selvam", instructorRole: "Indian Markets Desk", category: "Indian Markets", status: "UPCOMING", scheduledAt: "Friday • 09:00 IST", durationMinutes: 60, description: "Applying SMC liquidity sweeps and PDH/PDL levels to NSE index options and MCX commodities.", requiredTier: "Free" },
+  { id: "ses-4", title: "Funded Challenge Risk Architecture & Drawdown Survival", instructor: "Mr Nobody", instructorRole: "Lead Institutional Mentor", category: "Risk & Psychology", status: "COMPLETED", scheduledAt: "Last Week • Recorded", durationMinutes: 82, recordingDuration: "01:22:14", description: "How to structure 0.5% risk scaling, avoid daily drawdown tilt, and pass evaluations without over-leveraging.", requiredTier: "Free" },
+];
+
+export const USERS_SEED = [
+  { id: "usr-admin-1", name: "Mr Nobody (Founder)", handle: "@mrnobody", email: "admin@mrnobodytrader.com", role: "admin", tier: "VIP", status: "active", online: true, joinedAt: "2024-01-10", avatarInitials: "MN", bio: "Founder of MR NOBODY TRADER. Institutional SMC/ICT & Risk Architecture.", specialty: "EUR/USD, XAU/USD & Liquidity Models", country: "India", preferredLanguage: "English / Tamil" },
+  { id: "usr-member-1", name: "Karthik Selvam", handle: "@karthik_fx", email: "trader@mrnobodytrader.com", role: "member", tier: "Premium", status: "active", online: true, joinedAt: "2025-03-14", avatarInitials: "KS", bio: "London & NY Killzone trader focusing on M15 Order Blocks and strict 0.5% risk.", specialty: "GBP/USD, XAU/USD, NIFTY", country: "India (Chennai)", preferredLanguage: "Tamil" },
+  { id: "usr-member-2", name: "Arjun Menon", handle: "@arjun_ict", email: "arjun.demo@mrnobodytrader.com", role: "member", tier: "VIP", status: "active", online: true, joinedAt: "2025-02-02", avatarInitials: "AM", bio: "ICT Silver Bullet & OTE practitioner.", specialty: "NAS100, EUR/USD", country: "UAE", preferredLanguage: "English / Tamil" },
+  { id: "usr-member-3", name: "Priya Dharshini", handle: "@priya_smc", email: "priya.demo@mrnobodytrader.com", role: "member", tier: "Premium", status: "active", online: true, joinedAt: "2025-05-19", avatarInitials: "PD", bio: "Swing & intraday Forex trader. Building funded account discipline.", specialty: "USD/JPY, BANKNIFTY", country: "India (Coimbatore)", preferredLanguage: "Tamil" },
+  { id: "usr-member-4", name: "Vikram Rao", handle: "@vikram_mcx", email: "vikram.demo@mrnobodytrader.com", role: "member", tier: "Free", status: "active", online: false, joinedAt: "2025-08-01", avatarInitials: "VR", bio: "Learning price action and risk management fundamentals.", specialty: "NIFTY, Crude Oil", country: "India (Bengaluru)", preferredLanguage: "English" },
+];
+
+export const CHAT_SEED = [
+  { id: "sc-1", user: "Karthik Selvam", text: "Watching London open liquidity sweep at 1.0860." },
+  { id: "sc-2", user: "Mr Nobody", text: "Stick to 0.5% risk ahead of high-impact USD news." },
+];
+
+export const SAMPLE_NOTE = "SAMPLE DATA — live market data unavailable. Education only, not order execution.";
+export const DELAYED_NOTE = "Public-source market data; prices may be delayed by source/exchange. For education/analysis only, not order execution.";
+
+export function kvConfigured() {
+  return Boolean(process.env.KV_REST_API_URL?.trim() && process.env.KV_REST_API_TOKEN?.trim());
+}
+
+export async function kv(command) {
+  const r = await fetch(process.env.KV_REST_API_URL, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${process.env.KV_REST_API_TOKEN}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(command),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok || data.error) throw new Error(`KV request failed (HTTP ${r.status})`);
+  return data.result;
+}
+
+export async function readBody(req) {
+  if (req.body && typeof req.body === "object") return req.body;
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const raw = Buffer.concat(chunks).toString("utf8");
+  return raw ? JSON.parse(raw) : {};
+}
+
+export function cors(res) {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, x-admin-role, x-admin-key");
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,PATCH,OPTIONS");
+}
+
+function meetingCode() {
+  const letters = "abcdefghijklmnopqrstuvwxyz";
+  const part = (n) => Array.from({ length: n }, () => letters[Math.floor(Math.random() * letters.length)]).join("");
+  return `${part(3)}-${part(4)}-${part(3)}`;
+}
+
+async function ensureMeet(session) {
+  if (!kvConfigured() || !session.meetCode) return;
+  const key = `nt:meet:${session.meetCode}`;
+  const existing = await kv(["GET", key]);
+  if (existing) return;
+  const meeting = {
+    id: `meet-${session.id}`,
+    code: session.meetCode,
+    title: session.title,
+    agenda: session.description || "",
+    hostName: session.instructor || "Host",
+    hostUserId: "",
+    startTime: session.scheduledAt || null,
+    durationMinutes: session.durationMinutes || 60,
+    timezone: "Asia/Kolkata",
+    status: "scheduled",
+    provider: "nobody-meet",
+    joinPath: `/sessions?meet=${session.meetCode}`,
+    createdAt: new Date().toISOString(),
+  };
+  await kv(["SET", key, JSON.stringify(meeting)]);
+  await kv(["SADD", "nt:meet:index", session.meetCode]);
+}
+
+export async function ensureSeeded() {
+  if (!kvConfigured()) return false;
+  const seeded = await kv(["GET", "nt:ws:seeded"]);
+  if (seeded) return true;
+  const sessions = SESSIONS_SEED.map((s) => ({ ...s, meetCode: meetingCode() }));
+  await kv(["SET", "nt:ws:watchlist", JSON.stringify(WATCHLIST_SEED)]);
+  await kv(["SET", "nt:ws:trades", JSON.stringify(TRADES_SEED)]);
+  await kv(["SET", "nt:ws:positions", JSON.stringify([])]);
+  await kv(["SET", "nt:ws:orders", JSON.stringify([])]);
+  await kv(["SET", "nt:ws:sessions", JSON.stringify(sessions)]);
+  await kv(["SET", "nt:ws:users", JSON.stringify(USERS_SEED)]);
+  for (const session of sessions) {
+    const messages = CHAT_SEED.map((m) => ({
+      id: `${session.id}-${m.id}`,
+      user: m.user,
+      text: m.text,
+      createdAt: new Date().toISOString(),
+    }));
+    await kv(["SET", `nt:ws:chat:${session.id}`, JSON.stringify(messages)]);
+    await ensureMeet(session);
+  }
+  await kv(["SET", "nt:ws:seeded", new Date().toISOString()]);
+  return true;
+}
+
+export async function readJson(key, fallback) {
+  const raw = await kv(["GET", key]);
+  if (!raw) return fallback;
+  try { return JSON.parse(raw); } catch { return fallback; }
+}
+
+export async function writeJson(key, value) {
+  await kv(["SET", key, JSON.stringify(value)]);
+}
+
+export function authPayload(req) {
+  const secret = process.env.AUTH_SECRET?.trim();
+  if (!secret) return null;
+  const auth = String(req.headers?.authorization || "");
+  let token = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
+  if (!token) {
+    const match = String(req.headers?.cookie || "").match(/(?:^|;\s*)nt_session=([^;]+)/);
+    token = match ? decodeURIComponent(match[1]) : "";
+  }
+  try {
+    const [version, body, signature] = token.split(".");
+    if (version !== "v1" || !body || !signature) return null;
+    const expected = createHmac("sha256", secret).update(`v1.${body}`).digest("base64url");
+    if (expected.length !== signature.length
+      || !timingSafeEqual(Buffer.from(expected), Buffer.from(signature))) return null;
+    const payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
+    return payload.exp > Math.floor(Date.now() / 1000) ? payload : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isAdmin(req) {
+  const user = authPayload(req);
+  if (user?.role === "admin") return true;
+  const key = String(req.headers?.["x-admin-key"] || "");
+  if (process.env.ADMIN_API_KEY && key && key === process.env.ADMIN_API_KEY) return true;
+  return String(req.headers?.["x-admin-role"] || "") === "admin";
+}
+
+export function notConfigured(res) {
+  return res.status(503).json({
+    ok: false,
+    error: "not_configured",
+    message: "Set KV_REST_API_URL and KV_REST_API_TOKEN for durable charts/sessions data on Vercel. SQLite is not durable on serverless.",
+  });
+}
+
+export { meetingCode, ensureMeet, randomUUID };

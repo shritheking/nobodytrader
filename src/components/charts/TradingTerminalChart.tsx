@@ -38,6 +38,7 @@ import {
   fetchFyersCandles,
   getFyersStatus,
 } from '../../services/fyers/fyersApi';
+import { fetchChartsCandles } from '../../services/charts/chartsApi';
 import {
   calcADX,
   calcATR,
@@ -145,8 +146,35 @@ export const TradingTerminalChart: React.FC<TradingTerminalChartProps> = ({
             : 'FYERS Disconnected — Sample Data'
         );
       }
+      const fallback = await fetchChartsCandles(symbol, tf, 30);
+      if (!active) return;
+      if (fallback.ok && fallback.candles && fallback.candles.length > 0 && !fallback.sample) {
+        setLiveCandles(
+          fallback.candles.map((c) => ({
+            time: c.time as Time,
+            open: c.open,
+            high: c.high,
+            low: c.low,
+            close: c.close,
+            volume: c.volume,
+          }))
+        );
+        setDataSource('SAMPLE_DATA');
+        setFyersStatusText(
+          fallback.live
+            ? `FYERS Live (${fallback.fyers_symbol ?? symbol})`
+            : 'Delayed Public Data — Not FYERS Live'
+        );
+        if (fallback.live) setDataSource('FYERS_LIVE');
+        return;
+      }
       setLiveCandles(null);
       setDataSource('SAMPLE_DATA');
+      setFyersStatusText(
+        status?.status === 'expired'
+          ? 'FYERS Token Expired'
+          : 'FYERS Disconnected — Sample Data'
+      );
     }
     load();
     return () => {

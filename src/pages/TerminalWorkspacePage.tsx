@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ChevronDown,
@@ -14,11 +14,24 @@ import { TerminalShell } from '../components/layout/TerminalShell';
 import { TradingTerminalChart } from '../components/charts/TradingTerminalChart';
 import { WATCHLIST_SYMBOLS } from '../data/marketSampleData';
 import { usePlatform } from '../context/PlatformContext';
+import {
+  fetchChartsOrders,
+  fetchChartsPositions,
+  fetchChartsTrades,
+  fetchChartsWatchlist,
+  type ChartsWatchlistItem,
+} from '../services/charts/chartsApi';
+import type { SimulatedTrade } from '../types';
 
 export const TerminalWorkspacePage: React.FC<{ chartFocus?: boolean }> = () => {
-  const { trades } = usePlatform();
+  const { trades: demoTrades } = usePlatform();
 
   const [symbol, setSymbol] = useState('EUR/USD');
+  const [watchlist, setWatchlist] = useState<ChartsWatchlistItem[]>(WATCHLIST_SYMBOLS);
+  const [watchlistNote, setWatchlistNote] = useState('SAMPLE DATA');
+  const [trades, setTrades] = useState<SimulatedTrade[]>(demoTrades);
+  const [positionCount, setPositionCount] = useState(0);
+  const [orderCount, setOrderCount] = useState(0);
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
   const [maximized, setMaximized] = useState(false);
@@ -34,9 +47,35 @@ export const TerminalWorkspacePage: React.FC<{ chartFocus?: boolean }> = () => {
   const [slPips, setSlPips] = useState(15);
 
   const spec = useMemo(
-    () => WATCHLIST_SYMBOLS.find((s) => s.symbol === symbol) ?? WATCHLIST_SYMBOLS[0],
-    [symbol]
+    () => watchlist.find((s) => s.symbol === symbol) ?? watchlist[0] ?? WATCHLIST_SYMBOLS[0],
+    [symbol, watchlist]
   );
+
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      const [watch, tradeRows, positions, orders] = await Promise.all([
+        fetchChartsWatchlist(),
+        fetchChartsTrades(),
+        fetchChartsPositions(),
+        fetchChartsOrders(),
+      ]);
+      if (!active) return;
+      if (watch?.ok && watch.watchlist.length > 0) {
+        setWatchlist(watch.watchlist);
+        setWatchlistNote(watch.sample ? 'SAMPLE DATA' : watch.live ? 'FYERS LIVE' : 'DELAYED DATA');
+      }
+      if (tradeRows) setTrades(tradeRows);
+      if (positions) setPositionCount(positions.length);
+      if (orders) setOrderCount(orders.length);
+    }
+    load();
+    const timer = window.setInterval(load, 15000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
 
   const quickRiskUSD = (balance * riskPct) / 100;
   const pipVal = symbol === 'USD/JPY' ? 6.65 : 10;
@@ -55,7 +94,7 @@ export const TerminalWorkspacePage: React.FC<{ chartFocus?: boolean }> = () => {
             <span>Watchlist</span>
           </button>
           <span className="font-mono text-[#9297A1]">
-            {spec.symbol} • {spec.name} • <span className="text-[#3987E8]">SAMPLE DATA</span>
+            {spec.symbol} • {spec.name} • <span className="text-[#3987E8]">{watchlistNote}</span>
           </span>
         </div>
 
@@ -97,7 +136,7 @@ export const TerminalWorkspacePage: React.FC<{ chartFocus?: boolean }> = () => {
           onChange={(e) => setSymbol(e.target.value)}
           className="bg-[#171A20] border border-[#292D35] rounded-lg px-2.5 py-1.5 text-xs font-bold text-[#F5F5F5]"
         >
-          {WATCHLIST_SYMBOLS.map((s) => (
+          {watchlist.map((s) => (
             <option key={s.symbol} value={s.symbol}>
               {s.symbol}
             </option>
@@ -116,10 +155,10 @@ export const TerminalWorkspacePage: React.FC<{ chartFocus?: boolean }> = () => {
           <aside className="hidden lg:flex w-60 shrink-0 flex-col bg-[#111318] border-r border-[#292D35]">
             <div className="px-3 py-2 border-b border-[#292D35] flex items-center justify-between">
               <span className="text-xs font-bold text-[#F5F5F5]">Watchlist</span>
-              <span className="text-[10px] font-mono text-[#9297A1]">SAMPLE</span>
+              <span className="text-[10px] font-mono text-[#9297A1]">{watchlistNote === 'SAMPLE DATA' ? 'SAMPLE' : watchlistNote === 'FYERS LIVE' ? 'LIVE' : 'DELAYED'}</span>
             </div>
             <div className="divide-y divide-[#292D35]/60 overflow-y-auto flex-1">
-              {WATCHLIST_SYMBOLS.map((s) => (
+              {watchlist.map((s) => (
                 <button
                   key={s.symbol}
                   onClick={() => setSymbol(s.symbol)}
@@ -234,8 +273,8 @@ export const TerminalWorkspacePage: React.FC<{ chartFocus?: boolean }> = () => {
             <div className="flex gap-1">
               {[
                 { id: 'history', label: `Trade History (${trades.length})` },
-                { id: 'positions', label: 'Simulated Positions (0)' },
-                { id: 'orders', label: 'Pending Orders (0)' },
+                { id: 'positions', label: `Simulated Positions (${positionCount})` },
+                { id: 'orders', label: `Pending Orders (${orderCount})` },
                 { id: 'risk', label: 'Arena Rules' },
               ].map((t) => (
                 <button
@@ -327,7 +366,7 @@ export const TerminalWorkspacePage: React.FC<{ chartFocus?: boolean }> = () => {
         <div className="p-3 max-h-60 overflow-y-auto">
           {mobileTab === 'watchlist' && (
             <div className="divide-y divide-[#292D35]/60">
-              {WATCHLIST_SYMBOLS.map((s) => (
+              {watchlist.map((s) => (
                 <button
                   key={s.symbol}
                   onClick={() => setSymbol(s.symbol)}

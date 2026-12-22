@@ -1,0 +1,16 @@
+import { cors, ensureSeeded, kvConfigured, readJson } from "../_workspace.js";
+
+export default async function handler(req, res) {
+  cors(res);
+  if (req.method === "OPTIONS") return res.status(204).end();
+  if (!kvConfigured()) {
+    return res.status(200).json({ ok: true, simulation: true, persistent: false, orders: [] });
+  }
+  try {
+    await ensureSeeded();
+    const orders = await readJson("nt:ws:orders", []);
+    return res.status(200).json({ ok: true, simulation: true, persistent: true, orders });
+  } catch {
+    return res.status(200).json({ ok: true, simulation: true, persistent: false, orders: [] });
+  }
+}

@@ -28,6 +28,7 @@ import type {
   UserProfile,
   UserRole,
 } from '../types';
+import { persistAdminSession, persistAdminSessionStatus } from '../services/sessions/sessionsApi';
 
 interface PlatformContextValue {
   currentUser: UserProfile | null;
@@ -277,10 +278,12 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const addSession = (session: Omit<LiveSession, 'id'>) => {
     setSessions((prev) => [{ ...session, id: `ses-${Date.now()}` }, ...prev]);
+    void persistAdminSession(session);
   };
 
   const updateSessionStatus = (sessionId: string, status: LiveSession['status']) => {
     setSessions((prev) => prev.map((s) => (s.id === sessionId ? { ...s, status } : s)));
+    void persistAdminSessionStatus(sessionId, status);
   };
 
   const addChallengeConfig = (cfg: Omit<ChallengeConfig, 'id'>) => {

@@ -5,9 +5,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from api.routes.auth import router as auth_router
+from api.routes.charts import router as charts_router
 from api.routes.fyers import router as fyers_router
 from api.routes.market_data import router as market_router
 from api.routes.meet import router as meet_router
+from api.routes.sessions import router as sessions_router
 from api.routes.trading import router as trading_router
 from api.routes.zoom import router as zoom_router
 from services.live_chart_service import (
@@ -50,7 +52,9 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(fyers_router)
 app.include_router(market_router)
+app.include_router(charts_router)
 app.include_router(meet_router)
+app.include_router(sessions_router)
 app.include_router(trading_router)
 app.include_router(zoom_router)
 
