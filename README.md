@@ -29,10 +29,9 @@ until `AUTH_SECRET` is set.
 
 ## Deploy on Vercel (recommended frontend + serverless API)
 
-1. Import this repo in Vercel. `vercel.json` already builds the full
-   React app (`npm run build`, output `dist`), serves `api/*.js` as
-   serverless functions, rewrites `/api/auth/:action` to the auth
-   function, and falls back to `index.html` for SPA routes.
+1. Import this repo in Vercel. `vercel.json` serves the existing live
+   UI file `pipforge_trading_chart_v7.html`, plus `api/*.js` serverless
+   functions. It does not replace that interface with the React app.
 2. Create a KV store (Vercel KV / Upstash) and connect it to the
    project so `KV_REST_API_URL` and `KV_REST_API_TOKEN` are set.
    Serverless signup/login and the Nobody Meet polling signaling
@@ -52,9 +51,9 @@ until `AUTH_SECRET` is set.
 4. Deploy, then sign up with an `ADMIN_EMAILS` address to get the
    admin account.
 
-Note: `pipforge_trading_chart_v7.html` stays in the repo for the
-FastAPI/legacy setup but is not served by the Vercel React deployment
-(the old config that copied it as the whole site was replaced).
+The live deployment at https://nobodytrader.vercel.app is this HTML UI.
+Charts (`#chart`) and Sessions (`#sessions`) are the views wired to the
+new backend. Other views are unchanged.
 
 ## Nobody Meet signaling options
 
@@ -83,10 +82,10 @@ ALLOWED_ORIGINS=https://your-site.example \
 uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
-The `/charts` and `/sessions` pages read persistent backend data
-(`/api/charts/*`, `/api/sessions*`). Other pages stay on the client demo
-store. Classroom media uses Nobody Meet signaling (`/ws/meet/{code}` or
-the Vercel polling fallback).
+The live site is `pipforge_trading_chart_v7.html`. Its Charts view
+(`#chart`) reads `/api/market/candles` and `/api/market/quotes`. Its
+Sessions view (`#sessions`) reads `/api/sessions` and can reserve a seat
+with `/api/sessions/{id}/reserve`. Other views stay as they are.
 
 Persistence warnings:
 

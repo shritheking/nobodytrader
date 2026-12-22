@@ -1,10 +1,9 @@
 import json
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from integrations.fyers.websocket import fyers_ws_manager
+from services.charts_service import market_candles_for_chart, market_quotes_for_chart
 from services.market_data_service import (
-    get_candles,
     get_depth,
-    get_quotes,
     get_status,
     list_supported_symbols,
 )
@@ -20,7 +19,7 @@ def market_symbols():
 @router.get("/api/market/quotes")
 def market_quotes(symbols: str = Query(..., description="Comma-separated symbols")):
     sym_list = [s.strip() for s in symbols.split(",") if s.strip()]
-    return get_quotes(sym_list)
+    return market_quotes_for_chart(sym_list)
 
 
 @router.get("/api/market/candles")
@@ -29,7 +28,7 @@ def market_candles(
     timeframe: str = Query("15m"),
     days: int = Query(30, ge=1, le=365),
 ):
-    return get_candles(symbol=symbol, timeframe=timeframe, lookback_days=days)
+    return market_candles_for_chart(symbol=symbol, timeframe=timeframe, days=days)
 
 
 @router.get("/api/market/depth")

@@ -185,3 +185,104 @@ def charts_candles(symbol: str, timeframe: str = "15m", days: int = 30) -> dict[
         "error": tv.get("error") or "Live candles unavailable",
         "candles": [],
     }
+
+
+_UI_TO_TV = {
+    "NIFTY": "NSE:NIFTY",
+    "NIFTY 50": "NSE:NIFTY",
+    "BANKNIFTY": "NSE:BANKNIFTY",
+    "FINNIFTY": "NSE:CNXFINANCE",
+    "SENSEX": "BSE:SENSEX",
+    "RELIANCE": "NSE:RELIANCE",
+    "TCS": "NSE:TCS",
+    "HDFCBANK": "NSE:HDFCBANK",
+    "INFY": "NSE:INFY",
+    "ICICIBANK": "NSE:ICICIBANK",
+    "SBIN": "NSE:SBIN",
+    "USDINR": "FX_IDC:USDINR",
+    "USD/INR": "FX_IDC:USDINR",
+    "EURUSD": "FX:EURUSD",
+    "EUR/USD": "FX:EURUSD",
+    "GBPUSD": "FX:GBPUSD",
+    "GBP/USD": "FX:GBPUSD",
+    "USDJPY": "FX:USDJPY",
+    "XAUUSD": "OANDA:XAUUSD",
+    "XAU/USD": "OANDA:XAUUSD",
+    "GOLD": "OANDA:XAUUSD",
+    "CRUDEOIL": "MCX:CRUDEOIL1!",
+}
+
+
+def market_candles_for_chart(symbol: str, timeframe: str = "1h", days: int = 30) -> dict[str, Any]:
+    """Candle payload for pipforge_trading_chart_v7.html #chart.
+
+    The live chart reads ``ok`` and ``candles[].open/high/low/close/volume/time``.
+    FYERS is used when connected; otherwise delayed public candles are returned.
+    If both fail, ``ok`` is false so the chart keeps its local sample series.
+    """
+    payload = charts_candles(symbol=symbol, timeframe=timeframe, days=days)
+    payload["provider"] = payload.get("source")
+    return payload
+
+
+def market_quotes_for_chart(symbols: list[str]) -> dict[str, Any]:
+    """Quote payload matching the live chart watchlist reader.
+
+    The HTML reads ``quotes[].n`` and ``quotes[].v.lp`` / ``v.chp``.
+    """
+    if _fyers_connected():
+        fyers = get_quotes(symbols)
+        if fyers.get("ok") and fyers.get("quotes"):
+            fyers["source"] = "fyers"
+            fyers["live"] = True
+            fyers["delayed"] = False
+            fyers["sample"] = False
+            return fyers
+
+    tickers = []
+    symbol_for_ticker: dict[str, str] = {}
+    for symbol in symbols:
+        ticker = _UI_TO_TV.get(symbol) or _UI_TO_TV.get(symbol.replace(" ", ""))
+        if ticker:
+            tickers.append(ticker)
+            symbol_for_ticker[ticker] = symbol
+    quotes_res = get_tv_quotes(",".join(tickers)) if tickers else {"ok": False, "quotes": {}}
+    tv_quotes = quotes_res.get("quotes") or {}
+    rows = []
+    for ticker, symbol in symbol_for_ticker.items():
+        quote = tv_quotes.get(ticker)
+        if not isinstance(quote, dict):
+            continue
+        close = quote.get("close")
+        try:
+            last = float(close)
+        except (TypeError, ValueError):
+            continue
+        if last <= 0:
+            continue
+        change = quote.get("chp")
+        try:
+            chp = float(change)
+        except (TypeError, ValueError):
+            chp = 0.0
+        rows.append({"n": symbol, "v": {"lp": last, "ltp": last, "chp": chp}})
+    if rows:
+        return {
+            "ok": True,
+            "source": quotes_res.get("source") or "tradingview",
+            "live": False,
+            "delayed": True,
+            "sample": False,
+            "note": DELAYED_NOTE,
+            "quotes": rows,
+        }
+    return {
+        "ok": False,
+        "source": "sample",
+        "live": False,
+        "delayed": False,
+        "sample": True,
+        "note": SAMPLE_NOTE,
+        "quotes": [],
+        "error": quotes_res.get("error") or "Live quotes unavailable",
+    }

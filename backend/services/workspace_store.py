@@ -94,6 +94,12 @@ class WorkspaceStore:
                     text TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS session_reservations (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    user_name TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
 
@@ -102,8 +108,16 @@ class WorkspaceStore:
             seeded = self._conn.execute(
                 "SELECT value FROM workspace_meta WHERE key = 'seeded'"
             ).fetchone()
-        if seeded:
+            version = self._conn.execute(
+                "SELECT value FROM workspace_meta WHERE key = 'seed_version'"
+            ).fetchone()
+        if seeded and version and version["value"] == "html-v7":
             return
+        if seeded:
+            with self._lock, self._conn:
+                self._conn.execute("DELETE FROM live_sessions")
+                self._conn.execute("DELETE FROM classroom_chat")
+                self._conn.execute("DELETE FROM workspace_meta WHERE key = 'seeded'")
         now = _now_iso()
         with self._lock, self._conn:
             for item in WATCHLIST_SEED:
@@ -144,6 +158,10 @@ class WorkspaceStore:
             self._conn.execute(
                 "INSERT OR REPLACE INTO workspace_meta (key, value) VALUES ('seeded', ?)",
                 (now,),
+            )
+            self._conn.execute(
+                "INSERT OR REPLACE INTO workspace_meta (key, value) VALUES ('seed_version', ?)",
+                ("html-v7",),
             )
 
     def _ensure_meet_rooms(self) -> None:
@@ -238,7 +256,9 @@ class WorkspaceStore:
         now = _now_iso()
         row = {
             "id": data.get("id") or f"ses-{uuid.uuid4().hex[:10]}",
+            "day": data.get("day") or "",
             "title": data["title"],
+            "timeLabel": data.get("timeLabel") or data.get("scheduledAt") or "",
             "instructor": data.get("instructor") or "Mr Nobody",
             "instructorRole": data.get("instructorRole") or "Lead Institutional Mentor",
             "category": data.get("category") or "London Killzone",
@@ -324,6 +344,43 @@ class WorkspaceStore:
                 (row["id"], session_id, row["user"], row["text"], row["createdAt"]),
             )
         return row
+
+    def add_reservation(self, session_id: str, user_name: str) -> dict[str, Any]:
+        row = {
+            "id": f"rsv-{uuid.uuid4().hex[:12]}",
+            "sessionId": session_id,
+            "user": (user_name or "Trader")[:80],
+            "createdAt": _now_iso(),
+        }
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO session_reservations (id, session_id, user_name, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (row["id"], session_id, row["user"], row["createdAt"]),
+            )
+        return row
+
+    def list_reservations(self, session_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT id, session_id, user_name, created_at
+                FROM session_reservations WHERE session_id = ?
+                ORDER BY created_at ASC
+                """,
+                (session_id,),
+            ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "sessionId": r["session_id"],
+                "user": r["user_name"],
+                "createdAt": r["created_at"],
+            }
+            for r in rows
+        ]
 
 
 _store: WorkspaceStore | None = None

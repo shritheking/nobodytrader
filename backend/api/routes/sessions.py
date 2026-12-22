@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from config.settings import settings
 from services.meet_service import room_manager
-from services.workspace_seed import SESSION_CATEGORIES, SESSION_STATUSES
+from services.workspace_seed import MARKET_SESSIONS_SEED, SESSION_CATEGORIES, SESSION_STATUSES
 from services.workspace_store import WorkspaceStore, get_workspace_store
 
 router = APIRouter(tags=["Live Sessions Page"])
@@ -40,6 +40,10 @@ class SessionStatusPayload(BaseModel):
 class ChatPayload(BaseModel):
     user: str = Field(default="Trader", max_length=80)
     text: str = Field(..., min_length=1, max_length=1000)
+
+
+class ReservationPayload(BaseModel):
+    user: str = Field(default="Trader", max_length=80)
 
 
 def _optional_user(request: Request):
@@ -76,7 +80,9 @@ def _require_admin(
 def _public_session(session: dict) -> dict:
     item = {
         "id": session["id"],
+        "day": session.get("day") or "",
         "title": session["title"],
+        "timeLabel": session.get("timeLabel") or session.get("scheduledAt") or "",
         "instructor": session["instructor"],
         "instructorRole": session.get("instructorRole") or "",
         "category": session.get("category") or "",
@@ -92,10 +98,34 @@ def _public_session(session: dict) -> dict:
     return item
 
 
+def _market_sessions_now() -> list[dict]:
+    from datetime import datetime, timezone
+
+    hour = datetime.now(timezone.utc).hour
+    rows = []
+    for item in MARKET_SESSIONS_SEED:
+        start, end = item["openHour"], item["closeHour"]
+        opened = start <= hour < end if start < end else hour >= start or hour < end
+        rows.append({
+            "name": item["name"],
+            "openHour": start,
+            "closeHour": end,
+            "hours": f"{start:02d}:00–{end:02d}:00 UTC",
+            "open": opened,
+            "status": "Open" if opened else "Closed",
+        })
+    return rows
+
+
+@router.get("/api/sessions/market")
+def market_sessions():
+    return {"ok": True, "sessions": _market_sessions_now()}
+
+
 @router.get("/api/sessions")
 def list_sessions(store: WorkspaceStore = Depends(get_workspace_store)):
     sessions = [_public_session(s) for s in store.list_sessions()]
-    return {"ok": True, "sessions": sessions}
+    return {"ok": True, "sessions": sessions, "market": _market_sessions_now()}
 
 
 @router.post("/api/sessions", status_code=201)
@@ -166,6 +196,18 @@ def post_chat(
         raise HTTPException(status_code=404, detail="Session not found.")
     message = store.add_chat(session_id, payload.user, payload.text)
     return {"ok": True, "message": message}
+
+
+@router.post("/api/sessions/{session_id}/reserve", status_code=201)
+def reserve_session(
+    session_id: str,
+    payload: ReservationPayload,
+    store: WorkspaceStore = Depends(get_workspace_store),
+):
+    if store.get_session(session_id) is None:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    reservation = store.add_reservation(session_id, payload.user)
+    return {"ok": True, "reservation": reservation}
 
 
 @router.get("/api/sessions/{session_id}/participants")

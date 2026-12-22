@@ -1,1 +1,7 @@
-{"$schema":"https://openapi.vercel.sh/vercel.json","buildCommand":"npm run build","framework":"vite","outputDirectory":"dist","rewrites":[{"destination":"/api/auth?action=:action","source":"/api/auth/:action"},{"destination":"/index.html","source":"/((?!api/).*)"}]}
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    { "source": "/api/auth/:action", "destination": "/api/auth?action=:action" },
+    { "source": "/((?!api/).*)", "destination": "/pipforge_trading_chart_v7.html" }
+  ]
+}

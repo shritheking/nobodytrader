@@ -29,11 +29,35 @@ export const TRADES_SEED = [
 ];
 
 export const SESSIONS_SEED = [
-  { id: "ses-1", title: "London Killzone Liquidity & SMC Execution (Demo Preview)", instructor: "Mr Nobody", instructorRole: "Lead Institutional Mentor", category: "London Killzone", status: "DEMO_STREAM", scheduledAt: "Today • 13:30 IST", durationMinutes: 75, description: "Interactive session player preview. Connect Mux, LiveKit, or YouTube Live in production to broadcast real-time London Open markups.", requiredTier: "Premium" },
-  { id: "ses-2", title: "New York Open: ICT Silver Bullet & DXY SMT (Tamil + English)", instructor: "Mr Nobody", instructorRole: "Lead Institutional Mentor", category: "NY Open", status: "UPCOMING", scheduledAt: "Tomorrow • 18:45 IST", durationMinutes: 60, description: "Live market structure breakdown covering NFP week liquidity pools, Fair Value Gaps, and strict 1:2+ R:R trade planning.", requiredTier: "Premium" },
-  { id: "ses-3", title: "NIFTY & BANKNIFTY Institutional Orderflow Mastery", instructor: "Karthik Selvam", instructorRole: "Indian Markets Desk", category: "Indian Markets", status: "UPCOMING", scheduledAt: "Friday • 09:00 IST", durationMinutes: 60, description: "Applying SMC liquidity sweeps and PDH/PDL levels to NSE index options and MCX commodities.", requiredTier: "Free" },
-  { id: "ses-4", title: "Funded Challenge Risk Architecture & Drawdown Survival", instructor: "Mr Nobody", instructorRole: "Lead Institutional Mentor", category: "Risk & Psychology", status: "COMPLETED", scheduledAt: "Last Week • Recorded", durationMinutes: 82, recordingDuration: "01:22:14", description: "How to structure 0.5% risk scaling, avoid daily drawdown tilt, and pass evaluations without over-leveraging.", requiredTier: "Free" },
+  { id: "ses-mon", day: "Mon", title: "London Open Breakdown", timeLabel: "07:30 UTC", instructor: "Mr Nobody", instructorRole: "Lead Institutional Mentor", category: "London Killzone", status: "UPCOMING", scheduledAt: "Mon • 07:30 UTC", durationMinutes: 90, description: "London Open Breakdown", requiredTier: "Free" },
+  { id: "ses-wed", day: "Wed", title: "NY Session Review", timeLabel: "17:30 UTC", instructor: "Mr Nobody", instructorRole: "Lead Institutional Mentor", category: "NY Open", status: "UPCOMING", scheduledAt: "Wed • 17:30 UTC", durationMinutes: 90, description: "NY Session Review", requiredTier: "Free" },
+  { id: "ses-fri", day: "Fri", title: "NFP Strategy Room", timeLabel: "12:00 UTC", instructor: "Mr Nobody", instructorRole: "Lead Institutional Mentor", category: "Risk & Psychology", status: "UPCOMING", scheduledAt: "Fri • 12:00 UTC", durationMinutes: 90, description: "NFP Strategy Room", requiredTier: "Free" },
+  { id: "ses-sat", day: "Sat", title: "Weekly Outlook & Q&A", timeLabel: "09:00 UTC", instructor: "Mr Nobody", instructorRole: "Lead Institutional Mentor", category: "SMC Breakdown", status: "UPCOMING", scheduledAt: "Sat • 09:00 UTC", durationMinutes: 90, description: "Weekly Outlook & Q&A", requiredTier: "Free" },
 ];
+
+export const MARKET_SESSIONS_SEED = [
+  { name: "Sydney", openHour: 21, closeHour: 6 },
+  { name: "Tokyo", openHour: 0, closeHour: 9 },
+  { name: "London", openHour: 7, closeHour: 16 },
+  { name: "New York", openHour: 12, closeHour: 21 },
+];
+
+export function marketSessionsNow() {
+  const hour = new Date().getUTCHours();
+  return MARKET_SESSIONS_SEED.map((item) => {
+    const open = item.openHour < item.closeHour
+      ? hour >= item.openHour && hour < item.closeHour
+      : hour >= item.openHour || hour < item.closeHour;
+    return {
+      name: item.name,
+      openHour: item.openHour,
+      closeHour: item.closeHour,
+      hours: `${String(item.openHour).padStart(2, "0")}:00–${String(item.closeHour).padStart(2, "0")}:00 UTC`,
+      open,
+      status: open ? "Open" : "Closed",
+    };
+  });
+}
 
 export const USERS_SEED = [
   { id: "usr-admin-1", name: "Mr Nobody (Founder)", handle: "@mrnobody", email: "admin@mrnobodytrader.com", role: "admin", tier: "VIP", status: "active", online: true, joinedAt: "2024-01-10", avatarInitials: "MN", bio: "Founder of MR NOBODY TRADER. Institutional SMC/ICT & Risk Architecture.", specialty: "EUR/USD, XAU/USD & Liquidity Models", country: "India", preferredLanguage: "English / Tamil" },
@@ -116,7 +140,8 @@ async function ensureMeet(session) {
 export async function ensureSeeded() {
   if (!kvConfigured()) return false;
   const seeded = await kv(["GET", "nt:ws:seeded"]);
-  if (seeded) return true;
+  const version = await kv(["GET", "nt:ws:seed_version"]);
+  if (seeded && version === "html-v7") return true;
   const sessions = SESSIONS_SEED.map((s) => ({ ...s, meetCode: meetingCode() }));
   await kv(["SET", "nt:ws:watchlist", JSON.stringify(WATCHLIST_SEED)]);
   await kv(["SET", "nt:ws:trades", JSON.stringify(TRADES_SEED)]);
@@ -135,6 +160,7 @@ export async function ensureSeeded() {
     await ensureMeet(session);
   }
   await kv(["SET", "nt:ws:seeded", new Date().toISOString()]);
+  await kv(["SET", "nt:ws:seed_version", "html-v7"]);
   return true;
 }
 

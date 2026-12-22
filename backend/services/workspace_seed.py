@@ -273,68 +273,71 @@ TRADES_SEED = [
     },
 ]
 
+# Matches the live #sessions view in pipforge_trading_chart_v7.html.
 SESSIONS_SEED = [
     {
-        "id": "ses-1",
-        "title": "London Killzone Liquidity & SMC Execution (Demo Preview)",
+        "id": "ses-mon",
+        "day": "Mon",
+        "title": "London Open Breakdown",
+        "timeLabel": "07:30 UTC",
         "instructor": "Mr Nobody",
         "instructorRole": "Lead Institutional Mentor",
         "category": "London Killzone",
-        "status": "DEMO_STREAM",
-        "scheduledAt": "Today • 13:30 IST",
-        "durationMinutes": 75,
-        "description": (
-            "Interactive session player preview. Connect Mux, LiveKit, or YouTube Live "
-            "in production to broadcast real-time London Open markups."
-        ),
-        "requiredTier": "Premium",
+        "status": "UPCOMING",
+        "scheduledAt": "Mon • 07:30 UTC",
+        "durationMinutes": 90,
+        "description": "London Open Breakdown",
+        "requiredTier": "Free",
     },
     {
-        "id": "ses-2",
-        "title": "New York Open: ICT Silver Bullet & DXY SMT (Tamil + English)",
+        "id": "ses-wed",
+        "day": "Wed",
+        "title": "NY Session Review",
+        "timeLabel": "17:30 UTC",
         "instructor": "Mr Nobody",
         "instructorRole": "Lead Institutional Mentor",
         "category": "NY Open",
         "status": "UPCOMING",
-        "scheduledAt": "Tomorrow • 18:45 IST",
-        "durationMinutes": 60,
-        "description": (
-            "Live market structure breakdown covering NFP week liquidity pools, "
-            "Fair Value Gaps, and strict 1:2+ R:R trade planning."
-        ),
-        "requiredTier": "Premium",
-    },
-    {
-        "id": "ses-3",
-        "title": "NIFTY & BANKNIFTY Institutional Orderflow Mastery",
-        "instructor": "Karthik Selvam",
-        "instructorRole": "Indian Markets Desk",
-        "category": "Indian Markets",
-        "status": "UPCOMING",
-        "scheduledAt": "Friday • 09:00 IST",
-        "durationMinutes": 60,
-        "description": (
-            "Applying SMC liquidity sweeps and PDH/PDL levels to NSE index options "
-            "and MCX commodities."
-        ),
+        "scheduledAt": "Wed • 17:30 UTC",
+        "durationMinutes": 90,
+        "description": "NY Session Review",
         "requiredTier": "Free",
     },
     {
-        "id": "ses-4",
-        "title": "Funded Challenge Risk Architecture & Drawdown Survival",
+        "id": "ses-fri",
+        "day": "Fri",
+        "title": "NFP Strategy Room",
+        "timeLabel": "12:00 UTC",
         "instructor": "Mr Nobody",
         "instructorRole": "Lead Institutional Mentor",
         "category": "Risk & Psychology",
-        "status": "COMPLETED",
-        "scheduledAt": "Last Week • Recorded",
-        "durationMinutes": 82,
-        "recordingDuration": "01:22:14",
-        "description": (
-            "How to structure 0.5% risk scaling, avoid daily drawdown tilt, and pass "
-            "evaluations without over-leveraging."
-        ),
+        "status": "UPCOMING",
+        "scheduledAt": "Fri • 12:00 UTC",
+        "durationMinutes": 90,
+        "description": "NFP Strategy Room",
         "requiredTier": "Free",
     },
+    {
+        "id": "ses-sat",
+        "day": "Sat",
+        "title": "Weekly Outlook & Q&A",
+        "timeLabel": "09:00 UTC",
+        "instructor": "Mr Nobody",
+        "instructorRole": "Lead Institutional Mentor",
+        "category": "SMC Breakdown",
+        "status": "UPCOMING",
+        "scheduledAt": "Sat • 09:00 UTC",
+        "durationMinutes": 90,
+        "description": "Weekly Outlook & Q&A",
+        "requiredTier": "Free",
+    },
+]
+
+MARKET_SESSIONS_SEED = [
+    {"name": "Sydney", "openHour": 21, "closeHour": 6},
+    {"name": "Tokyo", "openHour": 0, "closeHour": 9},
+    {"name": "London", "openHour": 7, "closeHour": 16},
+    {"name": "New York", "openHour": 12, "closeHour": 21},
 ]
 
 USERS_SEED = [

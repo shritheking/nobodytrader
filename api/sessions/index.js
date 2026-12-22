@@ -1,6 +1,7 @@
 import {
   SESSIONS_SEED,
   cors,
+  marketSessionsNow,
   ensureMeet,
   ensureSeeded,
   isAdmin,
@@ -19,7 +20,9 @@ export const config = { api: { bodyParser: false } };
 function publicSession(session) {
   const item = {
     id: session.id,
+    day: session.day || "",
     title: session.title,
+    timeLabel: session.timeLabel || session.scheduledAt || "",
     instructor: session.instructor,
     instructorRole: session.instructorRole || "",
     category: session.category || "",
@@ -43,6 +46,7 @@ export default async function handler(req, res) {
         ok: true,
         persistent: false,
         sessions: SESSIONS_SEED.map((s) => publicSession({ ...s, meetCode: null })),
+        market: marketSessionsNow(),
         message: "KV is not configured; returning seed sessions only.",
       });
     }
@@ -52,7 +56,9 @@ export default async function handler(req, res) {
     await ensureSeeded();
     if (req.method === "GET") {
       const sessions = await readJson("nt:ws:sessions", []);
-      return res.status(200).json({ ok: true, persistent: true, sessions: sessions.map(publicSession) });
+      return res.status(200).json({
+        ok: true, persistent: true, sessions: sessions.map(publicSession), market: marketSessionsNow(),
+      });
     }
     if (req.method === "POST") {
       if (!isAdmin(req)) return res.status(403).json({ ok: false, error: "forbidden" });
