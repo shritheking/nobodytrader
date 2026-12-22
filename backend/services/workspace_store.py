@@ -503,6 +503,7 @@ class WorkspaceStore:
             out.append({
                 "id": r["id"],
                 "sessionId": r["session_id"],
+                "user": r["user_name"],
                 "title": session.get("title") or "",
                 "day": session.get("day") or "",
                 "timeLabel": session.get("timeLabel") or "",
