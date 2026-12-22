@@ -1,5 +1,5 @@
 // Public FYERS status for the live HTML UI. Never returns secrets.
-// Without a FastAPI host / FYERS credentials this honestly reports disconnected.
+// Rewritten from /api/fyers/status so Hobby stays within the function limit.
 
 export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");

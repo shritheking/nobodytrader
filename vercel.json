@@ -5,6 +5,11 @@
   "outputDirectory": "dist",
   "rewrites": [
     { "source": "/api/auth/:action", "destination": "/api/auth?action=:action" },
+    { "source": "/api/fyers/status", "destination": "/api/fyers-status" },
+    { "source": "/api/market/candles", "destination": "/api/market?kind=candles" },
+    { "source": "/api/market/quotes", "destination": "/api/market?kind=quotes" },
+    { "source": "/api/sessions/market", "destination": "/api/sessions?kind=market" },
+    { "source": "/api/sessions/:id/reserve", "destination": "/api/sessions?kind=reserve&id=:id" },
     { "source": "/((?!api/).*)", "destination": "/index.html" }
   ]
 }
