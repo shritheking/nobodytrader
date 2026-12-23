@@ -133,7 +133,7 @@ async function sessionsWithSeats(sessions, user) {
 }
 
 export default async function handler(req, res) {
-  cors(res);
+  cors(res, req);
   if (req.method === "OPTIONS") return res.status(204).end();
   const kind = routeKind(req);
 

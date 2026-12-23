@@ -43,10 +43,10 @@ app.add_middleware(
     CORSMiddleware,
     # Credentialed CORS (auth cookie) cannot use "*": list real origins via
     # ALLOWED_ORIGINS (comma-separated) in production.
-    allow_origins=settings.allowed_origins,
+    allow_origins=[o for o in settings.allowed_origins if o != "*"],
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-Admin-Key"],
 )
 
 app.include_router(auth_router)
@@ -66,7 +66,7 @@ def serve_app():
 
 @app.get("/health")
 def health():
-    return {"ok": True, "service": "mr-nobody-trader-fyers-api", "allowed_origins": settings.allowed_origins}
+    return {"ok": True, "service": "mr-nobody-trader-fyers-api"}
 
 
 _CAL_CACHE = {"ts": 0.0, "events": []}

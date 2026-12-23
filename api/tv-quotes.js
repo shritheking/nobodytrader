@@ -4,6 +4,7 @@
 // Response keeps the original { ok, source, quotes: { TICKER: {...} } } shape.
 
 import { isSupportedSymbol, toTicker, unsupportedPayload } from "./_symbols.js";
+import { allowedOriginFor } from "./_workspace.js";
 
 const DEFAULT_TICKERS = [
   "FX:EURUSD", "FX:GBPUSD", "FX:USDJPY", "FX_IDC:USDINR", "FX:AUDUSD",
@@ -30,7 +31,9 @@ const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const pos = (v) => { const n = num(v); return n !== null && n > 0 ? n : null; };
 
 export default async function handler(req, res) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Vary", "Origin");
+  const origin = allowedOriginFor(req);
+  if (origin) res.setHeader("Access-Control-Allow-Origin", origin);
   res.setHeader("Cache-Control", "s-maxage=5, stale-while-revalidate=10");
   const raw = typeof req.query?.tickers === "string" ? req.query.tickers : "";
   const requested = raw

@@ -26,6 +26,7 @@
 // keep persisted meeting records with status/sync tracking.
 
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { cors, currentUser } from "./_workspace.js";
 
 export const config = { api: { bodyParser: false } };
 
@@ -95,25 +96,11 @@ function isAdmin(req) {
 }
 
 // Join links are member content: include joinUrl in upcoming sessions only
-// when the caller presents a valid auth session (cookie or bearer token
-// signed with AUTH_SECRET, issued by api/auth.js / FastAPI auth).
-function isAuthenticated(req) {
-  const secret = process.env.AUTH_SECRET?.trim();
-  if (!secret) return false;
-  const auth = String(req.headers?.authorization || "");
-  let token = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
-  if (!token) {
-    const match = String(req.headers?.cookie || "").match(/(?:^|;\s*)nt_session=([^;]+)/);
-    token = match ? decodeURIComponent(match[1]) : "";
-  }
+// when the caller presents a valid, non-revoked session (matching tokenVersion
+// and active user status via the shared currentUser helper).
+async function isAuthenticated(req) {
   try {
-    const [version, body, signature] = token.split(".");
-    if (version !== "v1" || !body || !signature) return false;
-    const expected = createHmac("sha256", secret).update(`v1.${body}`).digest("base64url");
-    if (expected.length !== signature.length
-      || !timingSafeEqual(Buffer.from(expected), Buffer.from(signature))) return false;
-    const payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
-    return Boolean(payload.exp && payload.exp > Math.floor(Date.now() / 1000));
+    return Boolean(await currentUser(req));
   } catch {
     return false;
   }
@@ -212,9 +199,7 @@ function notConfigured(res, cfg, { admin = false } = {}) {
 }
 
 export default async function handler(req, res) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, x-admin-token, x-admin-key, Authorization");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
+  cors(res, req, ["x-admin-token"]);
   if (req.method === "OPTIONS") return res.status(204).end();
 
   const cfg = zoomConfig();
@@ -268,7 +253,7 @@ export default async function handler(req, res) {
       const { status, data } = await zoomApi("/users/me/meetings?type=scheduled&page_size=100");
       if (status >= 400) throw new Error(`Zoom API HTTP ${status}${data.message ? `: ${data.message}` : ""}`);
       const now = Date.now() - 2 * 3600000;
-      const authed = isAuthenticated(req);
+      const authed = await isAuthenticated(req);
       const sessions = (data.meetings || [])
         .map((m) => (authed
           ? { ...toPublicMeeting(m), joinUrl: m.join_url || null }

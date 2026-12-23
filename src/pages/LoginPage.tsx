@@ -3,7 +3,6 @@ import { Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, KeyRound, ShieldCheck, UserCheck } from 'lucide-react';
 import { BrandLogo } from '../components/common/BrandLogo';
 import { usePlatform } from '../context/PlatformContext';
-import { DEMO_CREDENTIALS } from '../data/mockData';
 
 export const LoginPage: React.FC = () => {
   const { loginWithCredentials, loginAsDemoRole } = usePlatform();
@@ -20,10 +19,11 @@ export const LoginPage: React.FC = () => {
       setError(res.error ?? 'Authentication failed');
       return;
     }
-    navigate(email.trim().toLowerCase() === DEMO_CREDENTIALS.admin.email ? '/admin' : '/app');
+    navigate('/app');
   };
 
   const quickLogin = (role: 'member' | 'admin') => {
+    if (!import.meta.env.DEV) return;
     loginAsDemoRole(role);
     navigate(role === 'admin' ? '/admin' : '/app');
   };
@@ -84,37 +84,35 @@ export const LoginPage: React.FC = () => {
             </button>
           </form>
 
-          <div className="pt-4 border-t border-[#303743] space-y-2.5">
-            <p className="text-[10px] font-mono uppercase tracking-wider text-[#929BA8]">
-              Demo Credentials (Local Simulation)
-            </p>
+          {import.meta.env.DEV && (
+            <div className="pt-4 border-t border-[#303743] space-y-2.5">
+              <p className="text-[10px] font-mono uppercase tracking-wider text-[#929BA8]">
+                Local Dev Preview Only (Disabled in Production)
+              </p>
 
-            <div className="p-2.5 bg-[#101318] border border-[#303743] rounded-[3px] flex items-center justify-between gap-2">
-              <div className="text-[11px] font-mono">
-                <p className="text-[#E6EAF0] font-semibold flex items-center gap-1 font-sans">
-                  <UserCheck className="w-3.5 h-3.5 text-[#2585D6]" /> Member (Premium)
-                </p>
-                <p className="text-[#929BA8]">{DEMO_CREDENTIALS.member.email}</p>
-                <p className="text-[#929BA8]">Pass: {DEMO_CREDENTIALS.member.password}</p>
+              <div className="p-2.5 bg-[#101318] border border-[#303743] rounded-[3px] flex items-center justify-between gap-2">
+                <div className="text-[11px] font-mono">
+                  <p className="text-[#E6EAF0] font-semibold flex items-center gap-1 font-sans">
+                    <UserCheck className="w-3.5 h-3.5 text-[#2585D6]" /> Member (Preview)
+                  </p>
+                </div>
+                <button type="button" onClick={() => quickLogin('member')} className="term-btn-primary text-[11px]">
+                  Preview
+                </button>
               </div>
-              <button type="button" onClick={() => quickLogin('member')} className="term-btn-primary text-[11px]">
-                Sign In
-              </button>
-            </div>
 
-            <div className="p-2.5 bg-[#101318] border border-[#303743] rounded-[3px] flex items-center justify-between gap-2">
-              <div className="text-[11px] font-mono">
-                <p className="text-[#E6EAF0] font-semibold flex items-center gap-1 font-sans">
-                  <ShieldCheck className="w-3.5 h-3.5 text-[#26A69A]" /> Administrator
-                </p>
-                <p className="text-[#929BA8]">{DEMO_CREDENTIALS.admin.email}</p>
-                <p className="text-[#929BA8]">Pass: {DEMO_CREDENTIALS.admin.password}</p>
+              <div className="p-2.5 bg-[#101318] border border-[#303743] rounded-[3px] flex items-center justify-between gap-2">
+                <div className="text-[11px] font-mono">
+                  <p className="text-[#E6EAF0] font-semibold flex items-center gap-1 font-sans">
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#26A69A]" /> Administrator (Preview)
+                  </p>
+                </div>
+                <button type="button" onClick={() => quickLogin('admin')} className="term-btn-secondary text-[11px]">
+                  Preview
+                </button>
               </div>
-              <button type="button" onClick={() => quickLogin('admin')} className="term-btn-secondary text-[11px]">
-                Sign In
-              </button>
             </div>
-          </div>
+          )}
         </div>
       </div>
     </div>

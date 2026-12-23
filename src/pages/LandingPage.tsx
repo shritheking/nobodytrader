@@ -180,27 +180,29 @@ export const LandingPage: React.FC = () => {
               </Link>
             </div>
 
-            <div className="pt-2 flex flex-wrap items-center gap-3 text-xs text-slate-400">
-              <span>Quick Demo Preview:</span>
-              <button
-                onClick={() => {
-                  loginAsDemoRole('member');
-                  navigate('/app');
-                }}
-                className="px-3 py-1 rounded-lg bg-[#0D111B] border border-slate-700 hover:border-sky-500/50 text-sky-300 font-medium transition"
-              >
-                Launch Member Terminal
-              </button>
-              <button
-                onClick={() => {
-                  loginAsDemoRole('admin');
-                  navigate('/admin');
-                }}
-                className="px-3 py-1 rounded-lg bg-[#0D111B] border border-slate-700 hover:border-violet-500/50 text-violet-300 font-medium transition"
-              >
-                Launch Admin Console
-              </button>
-            </div>
+            {import.meta.env.DEV && (
+              <div className="pt-2 flex flex-wrap items-center gap-3 text-xs text-slate-400">
+                <span>Quick Demo Preview (Dev Only):</span>
+                <button
+                  onClick={() => {
+                    loginAsDemoRole('member');
+                    navigate('/app');
+                  }}
+                  className="px-3 py-1 rounded-lg bg-[#0D111B] border border-slate-700 hover:border-sky-500/50 text-sky-300 font-medium transition"
+                >
+                  Launch Member Terminal
+                </button>
+                <button
+                  onClick={() => {
+                    loginAsDemoRole('admin');
+                    navigate('/admin');
+                  }}
+                  className="px-3 py-1 rounded-lg bg-[#0D111B] border border-slate-700 hover:border-violet-500/50 text-violet-300 font-medium transition"
+                >
+                  Launch Admin Console
+                </button>
+              </div>
+            )}
           </div>
 
           {/* TradingView-Inspired Hero Terminal Card */}

@@ -5,6 +5,7 @@
 
 import tvCandles from "./tv-candles.js";
 import { isSupportedSymbol, normalizeSymbol, statusFields, unsupportedPayload } from "./_symbols.js";
+import { allowedOriginFor } from "./_workspace.js";
 
 const TF_MAP = {
   "1m": "M1", "3m": "M3", "5m": "M5", "15m": "M15", "30m": "M30", "45m": "M45",
@@ -136,7 +137,9 @@ async function quotes(req, res) {
 }
 
 export default async function handler(req, res) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Vary", "Origin");
+  const origin = allowedOriginFor(req);
+  if (origin) res.setHeader("Access-Control-Allow-Origin", origin);
   if (kindOf(req) === "quotes") return quotes(req, res);
   return candles(req, res);
 }

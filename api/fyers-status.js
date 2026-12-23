@@ -1,8 +1,12 @@
 // Public FYERS status for the live HTML UI. Never returns secrets.
 // Rewritten from /api/fyers/status so Hobby stays within the function limit.
 
+import { allowedOriginFor } from "./_workspace.js";
+
 export default async function handler(req, res) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Vary", "Origin");
+  const origin = allowedOriginFor(req);
+  if (origin) res.setHeader("Access-Control-Allow-Origin", origin);
   res.setHeader("Cache-Control", "no-store");
   return res.status(200).json({
     provider: "FYERS API v3",

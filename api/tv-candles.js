@@ -16,6 +16,7 @@
 // extra fields are additive.
 
 import { normalizeSymbol, unsupportedPayload } from "./_symbols.js";
+import { allowedOriginFor } from "./_workspace.js";
 
 const IST = "Asia/Kolkata";
 const NSE = { tz: IST, openMin: 9 * 60 + 15, closeMin: 15 * 60 + 30, proxy: false, merge: true };
@@ -243,7 +244,9 @@ function formatIst(date) {
 }
 
 export default async function handler(req, res) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Vary", "Origin");
+  const origin = allowedOriginFor(req);
+  if (origin) res.setHeader("Access-Control-Allow-Origin", origin);
   res.setHeader("Cache-Control", "s-maxage=30, stale-while-revalidate=60");
   const requested = String(req.query?.symbol || "NIFTY");
   const sym = normalizeSymbol(requested);

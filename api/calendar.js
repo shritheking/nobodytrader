@@ -1,5 +1,9 @@
+import { allowedOriginFor } from "./_workspace.js";
+
 export default async function handler(req, res) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Vary", "Origin");
+  const origin = allowedOriginFor(req);
+  if (origin) res.setHeader("Access-Control-Allow-Origin", origin);
   res.setHeader("Cache-Control", "s-maxage=900, stale-while-revalidate=600");
   try {
     // 1. Primary: ForexFactory weekly JSON feed

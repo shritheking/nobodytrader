@@ -135,9 +135,28 @@ export function bodyErrorResponse(res, err) {
   return true;
 }
 
-export function cors(res) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, x-admin-key");
+function allowedOrigins() {
+  return (process.env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((origin) => origin.trim().replace(/\/$/, ""))
+    .filter((origin) => origin && origin !== "*");
+}
+
+export function allowedOriginFor(req) {
+  const raw = String(req?.headers?.origin || "").trim().replace(/\/$/, "");
+  if (!raw) return "";
+  return allowedOrigins().includes(raw) ? raw : "";
+}
+
+export function cors(res, req, extraHeaders = []) {
+  res.setHeader("Vary", "Origin");
+  const origin = allowedOriginFor(req);
+  if (origin) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Access-Control-Allow-Credentials", "true");
+  }
+  const headers = ["Content-Type", "Authorization", "x-admin-key", ...extraHeaders];
+  res.setHeader("Access-Control-Allow-Headers", [...new Set(headers)].join(", "));
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,PATCH,DELETE,OPTIONS");
 }
 
