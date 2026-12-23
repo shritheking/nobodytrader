@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+import pytest
 from fastapi.testclient import TestClient
 
 # Ensure backend directory is importable
@@ -9,6 +10,33 @@ if str(BACKEND_DIR) not in sys.path:
 
 from main import app
 from services.candle_service import normalize_candles
+
+ADMIN_KEY = "test-fyers-admin-key-123456"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_fyers(monkeypatch, tmp_path):
+    import integrations.fyers.authentication as fyers_auth
+    import integrations.fyers.token_manager as tm_mod
+    import services.auth_service as auth_service
+
+    monkeypatch.setattr(tm_mod, "KEY_FILE", tmp_path / ".test_key")
+    monkeypatch.setattr(tm_mod, "SECRETS_FILE", tmp_path / ".test_secrets.enc")
+    monkeypatch.setenv("ADMIN_API_KEY", ADMIN_KEY)
+    monkeypatch.setenv("AUTH_SECRET", "test-secret-for-unit-tests-only")
+    monkeypatch.setenv("AUTH_DB_PATH", str(tmp_path / "auth.db"))
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("FYERS_APP_ID", "TESTAPP100-100")
+    monkeypatch.setenv("FYERS_APP_SECRET", "test-app-secret-value")
+    monkeypatch.setenv("FYERS_REDIRECT_URI", "https://example.com/api/fyers/callback")
+    monkeypatch.delenv("FYERS_ACCESS_TOKEN", raising=False)
+    fyers_auth.clear_oauth_states()
+    auth_service._attempts.clear()
+    auth_service._store = None
+    auth_service._store_path = None
+    yield
+    fyers_auth.clear_oauth_states()
+
 
 client = TestClient(app)
 
@@ -39,16 +67,27 @@ def test_fyers_credentials_requires_admin_header():
     )
     assert res.status_code == 403
 
+    spoofed = client.post(
+        "/api/fyers/credentials",
+        headers={"x-admin-role": "admin"},
+        json={"app_id": "TEST-100", "app_secret": "SECRET", "redirect_uri": "https://example.com"},
+    )
+    assert spoofed.status_code == 403
+
 
 def test_fyers_auth_url_requires_admin_and_returns_url():
     res_unauth = client.get("/api/fyers/auth-url")
     assert res_unauth.status_code == 403
 
-    res = client.get("/api/fyers/auth-url", headers={"x-admin-role": "admin"})
+    res_spoof = client.get("/api/fyers/auth-url", headers={"x-admin-role": "admin"})
+    assert res_spoof.status_code == 403
+
+    res = client.get("/api/fyers/auth-url", headers={"x-admin-key": ADMIN_KEY})
     assert res.status_code == 200
     data = res.json()
     assert data["ok"] is True
     assert "api-t1.fyers.in/api/v3/generate-authcode" in data["auth_url"]
+    assert data["state"] and f"state={data['state']}" in data["auth_url"]
 
 
 def test_market_symbols_list():
