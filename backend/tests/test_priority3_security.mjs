@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { createHmac } from "node:crypto";
 import { resolve } from "node:path";
+import vm from "node:vm";
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -188,6 +189,18 @@ globalThis.fetch = prevFetch;
 const html = readFileSync(resolve(root, "pipforge_trading_chart_v7.html"), "utf8");
 assert(!/x-admin-role/i.test(html), "pipforge_trading_chart_v7.html still sends x-admin-role");
 assert(html.includes("isLocalDev()"), "Google demo button is not gated by isLocalDev()");
+
+// Parse every inline <script> block in pipforge_trading_chart_v7.html.
+const inlineScripts = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)];
+assert(inlineScripts.length > 0, "Expected at least one inline <script> block in pipforge_trading_chart_v7.html");
+for (let i = 0; i < inlineScripts.length; i += 1) {
+  const code = inlineScripts[i][1];
+  try {
+    new vm.Script(code, { filename: `pipforge_trading_chart_v7.html#inline-script-${i}` });
+  } catch (err) {
+    throw new Error(`Syntax error in pipforge_trading_chart_v7.html inline script #${i}: ${err.message}`);
+  }
+}
 
 const fyersTs = readFileSync(resolve(root, "src/services/fyers/fyersApi.ts"), "utf8");
 assert(!/x-admin-role/i.test(fyersTs), "src/services/fyers/fyersApi.ts still sends x-admin-role");
