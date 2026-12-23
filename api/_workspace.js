@@ -209,11 +209,52 @@ export async function currentUser(req) {
   return user;
 }
 
+function productionEnv() {
+  return process.env.APP_ENV === "production" || process.env.VERCEL_ENV === "production";
+}
+
+export function configuredAdminKey() {
+  const key = String(process.env.ADMIN_API_KEY || "").trim();
+  if (!key) return "";
+  if (productionEnv() && key.length < 16) return "";
+  return key;
+}
+
+export function adminKeysMatch(provided, expected) {
+  const left = Buffer.from(String(provided || ""));
+  const right = Buffer.from(String(expected || ""));
+  if (!left.length || !right.length || left.length !== right.length) {
+    if (right.length) timingSafeEqual(right, right);
+    return false;
+  }
+  return timingSafeEqual(left, right);
+}
+
+function clientIp(req) {
+  return String(req.headers?.["x-forwarded-for"] || "unknown").split(",")[0].trim() || "unknown";
+}
+
+export async function adminKeyLimited(req) {
+  const count = await kv(["INCR", `nt:rl:adminkey:${clientIp(req)}`]);
+  if (count === 1) await kv(["EXPIRE", `nt:rl:adminkey:${clientIp(req)}`, 900]);
+  return count > 8;
+}
+
 export async function isAdmin(req) {
   const user = await currentUser(req);
   if (user?.role === "admin") return true;
-  const key = String(req.headers?.["x-admin-key"] || "");
-  return Boolean(process.env.ADMIN_API_KEY && key && key === process.env.ADMIN_API_KEY);
+  const provided = String(req.headers?.["x-admin-key"] || "").trim();
+  const expected = configuredAdminKey();
+  if (provided && expected && adminKeysMatch(provided, expected)) return true;
+  if (provided) {
+    const limited = await adminKeyLimited(req);
+    if (limited) {
+      const error = new Error("rate_limited");
+      error.code = "rate_limited";
+      throw error;
+    }
+  }
+  return false;
 }
 
 export function seatLimitOf(session) {

@@ -207,6 +207,56 @@ def test_admin_header_shortcut_is_rejected(client):
     assert response.status_code == 403
 
 
+def test_admin_api_key_failures_are_limited_and_hide_the_secret(client, monkeypatch):
+    monkeypatch.setenv("ADMIN_API_KEY", "correct-admin-key")
+    import services.auth_service as auth_service
+
+    auth_service._attempts.clear()
+    denied = client.post(
+        "/api/sessions",
+        json={"title": "Nope"},
+        headers={"x-admin-key": "wrong-admin-key"},
+    )
+    assert denied.status_code == 403
+    assert "correct-admin-key" not in denied.text
+    assert "wrong-admin-key" not in denied.text
+
+    for _ in range(7):
+        again = client.post(
+            "/api/sessions",
+            json={"title": "Nope"},
+            headers={"x-admin-key": "wrong-admin-key"},
+        )
+        assert again.status_code == 403
+    blocked = client.post(
+        "/api/sessions",
+        json={"title": "Nope"},
+        headers={"x-admin-key": "wrong-admin-key"},
+    )
+    assert blocked.status_code == 429
+    assert "correct-admin-key" not in blocked.text
+
+
+def test_unset_or_short_production_admin_key_is_rejected(client, monkeypatch):
+    monkeypatch.delenv("ADMIN_API_KEY", raising=False)
+    missing = client.post(
+        "/api/sessions",
+        json={"title": "Nope"},
+        headers={"x-admin-key": "anything-at-all"},
+    )
+    assert missing.status_code == 403
+
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("ADMIN_API_KEY", "short-key")
+    short = client.post(
+        "/api/sessions",
+        json={"title": "Nope"},
+        headers={"x-admin-key": "short-key"},
+    )
+    assert short.status_code == 403
+    assert "short-key" not in short.text
+
+
 def test_concurrent_reservations_respect_seat_limit(tmp_path, monkeypatch):
     monkeypatch.setenv("WORKSPACE_DB_PATH", str(tmp_path / "workspace.db"))
     monkeypatch.setenv("MEET_DB_PATH", str(tmp_path / "meet.db"))

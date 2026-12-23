@@ -43,6 +43,12 @@ until `AUTH_SECRET` is set.
    - `ADMIN_EMAILS` — comma-separated admin emails; those accounts get
      the admin role at signup/login. Everyone else is a member.
    - `KV_REST_API_URL`, `KV_REST_API_TOKEN` — from the KV store.
+   - Optional password reset: `RESEND_API_KEY`, `EMAIL_FROM`, and
+     `APP_BASE_URL`. Reset mail uses Resend's free REST API. If any of
+     these is unset, `/api/auth/forgot-password` still returns a generic
+     message and does not send mail or return the reset token.
+   - Optional: `ADMIN_API_KEY` for session administration. Empty keys
+     are rejected. Production keys must be at least 16 characters.
    - Optional: `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL` for
      reliable WebRTC across strict NATs (public STUN is the default;
      TURN credentials are visible to clients, so prefer ephemeral ones).
@@ -86,7 +92,9 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 The live site is `pipforge_trading_chart_v7.html`. Its Charts view
 (`#chart`) reads `/api/market/candles` and `/api/market/quotes`. Its
 Sessions view (`#sessions`) reads `/api/sessions` and can reserve a seat
-with `/api/sessions/{id}/reserve`. Other views stay as they are.
+with `/api/sessions/{id}/reserve`. Password reset links open
+`#reset-password`. Continue with Google stays a local demo and cannot
+reserve a seat. Other views stay as they are.
 
 Persistence warnings:
 

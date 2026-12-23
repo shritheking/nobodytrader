@@ -65,12 +65,39 @@ def _require_user(request: Request) -> dict:
     return user
 
 
+def _usable_admin_key() -> str:
+    key = (settings.admin_api_key or "").strip()
+    if not key:
+        return ""
+    if settings.app_env == "production" and len(key) < 16:
+        return ""
+    return key
+
+
+def _admin_key_matches(provided: str, expected: str) -> bool:
+    if not provided or not expected:
+        return False
+    if len(provided) != len(expected):
+        hmac.compare_digest(expected, expected)
+        return False
+    return hmac.compare_digest(provided, expected)
+
+
 def _require_admin(request: Request, x_admin_key: str | None) -> dict | None:
     user = _optional_user(request)
     if user and user.get("role") == "admin":
         return user
-    if settings.admin_api_key and x_admin_key and hmac.compare_digest(x_admin_key, settings.admin_api_key):
+    provided = (x_admin_key or "").strip()
+    expected = _usable_admin_key()
+    if provided and expected and _admin_key_matches(provided, expected):
         return None
+    if provided:
+        ip = request.client.host if request.client else "unknown"
+        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        try:
+            rate_limit(f"admin-key:{forwarded or ip}", limit=8, window=900)
+        except AuthError as exc:
+            raise HTTPException(status_code=429, detail="Too many admin key attempts. Please wait and try again.") from exc
     raise HTTPException(status_code=403, detail="Administrator role required.")
 
 

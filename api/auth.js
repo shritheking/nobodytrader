@@ -75,6 +75,45 @@ function hashResetToken(token) {
   return createHash("sha256").update(String(token)).digest("hex");
 }
 
+function emailConfigured() {
+  return Boolean(
+    process.env.RESEND_API_KEY?.trim()
+    && process.env.EMAIL_FROM?.trim()
+    && process.env.APP_BASE_URL?.trim(),
+  );
+}
+
+async function sendResetEmail(email, token) {
+  if (!emailConfigured()) return false;
+  const base = process.env.APP_BASE_URL.trim().replace(/\/$/, "");
+  const link = `${base}/#reset-password?email=${encodeURIComponent(email)}&token=${encodeURIComponent(token)}`;
+  try {
+    const response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${process.env.RESEND_API_KEY.trim()}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: process.env.EMAIL_FROM.trim(),
+        to: [email],
+        subject: "Reset your NobodyTrader password",
+        text: `Use this link to choose a new password. It expires in 30 minutes.\n\n${link}\n`,
+      }),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+function resetHashesMatch(left, right) {
+  const a = Buffer.from(String(left || ""));
+  const b = Buffer.from(String(right || ""));
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
 function sign(payload) {
   const body = b64url(JSON.stringify(payload));
   const signature = createHmac("sha256", process.env.AUTH_SECRET)
@@ -287,11 +326,15 @@ export default async function handler(req, res) {
           tokenHash: hashResetToken(token),
           exp: Math.floor(Date.now() / 1000) + 1800,
         }), "EX", 1800]);
+        if (emailConfigured()) await sendResetEmail(email, token);
       }
+      const configured = emailConfigured();
       return res.status(200).json({
         ok: true,
-        delivery: "pending",
-        message: "If that account exists, a reset link will be sent when email delivery is configured.",
+        delivery: configured ? "email" : "pending",
+        message: configured
+          ? "If that account exists, a reset link has been sent."
+          : "If that account exists, a reset link will be sent when email delivery is configured.",
       });
     }
 
@@ -307,7 +350,7 @@ export default async function handler(req, res) {
       const reset = resetRaw ? JSON.parse(resetRaw) : null;
       const user = userRaw ? JSON.parse(userRaw) : null;
       if (!reset || !user || reset.exp <= Math.floor(Date.now() / 1000)
-        || reset.tokenHash !== hashResetToken(token)) {
+        || !resetHashesMatch(reset.tokenHash, hashResetToken(token))) {
         return fail(res, 400, "invalid_reset", "This reset link is invalid or has expired.");
       }
       await kv(["DEL", `nt:reset:${email}`]);
@@ -321,7 +364,7 @@ export default async function handler(req, res) {
   } catch (err) {
     return res.status(502).json({
       ok: false, error: "auth_request_failed",
-      message: "Auth backend could not reach its database. Please try again.",
+      message: "Auth backend could not complete this request. Please try again.",
     });
   }
 }

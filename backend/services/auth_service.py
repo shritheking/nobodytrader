@@ -98,6 +98,54 @@ def password_needs_rehash(stored: str) -> bool:
     return not str(stored).startswith("$2")
 
 
+def email_delivery_configured() -> bool:
+    return bool(
+        os.getenv("RESEND_API_KEY", "").strip()
+        and os.getenv("EMAIL_FROM", "").strip()
+        and os.getenv("APP_BASE_URL", "").strip()
+    )
+
+
+def reset_link(email: str, token: str) -> str:
+    base = os.getenv("APP_BASE_URL", "").strip().rstrip("/")
+    from urllib.parse import quote
+
+    return f"{base}/#reset-password?email={quote(email)}&token={quote(token)}"
+
+
+def send_reset_email(email: str, token: str) -> bool:
+    """Send a reset link through Resend. Never raises and never returns secrets."""
+    if not email_delivery_configured():
+        return False
+    import json
+    import urllib.error
+    import urllib.request
+
+    payload = json.dumps({
+        "from": os.getenv("EMAIL_FROM", "").strip(),
+        "to": [email],
+        "subject": "Reset your NobodyTrader password",
+        "text": (
+            "Use this link to choose a new password. It expires in 30 minutes.\n\n"
+            f"{reset_link(email, token)}\n"
+        ),
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        "https://api.resend.com/emails",
+        data=payload,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {os.getenv('RESEND_API_KEY', '').strip()}",
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return 200 <= int(response.status) < 300
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        return False
+
+
 # ------------------------------------------------------------------- secret
 _dev_secret: str | None = None
 

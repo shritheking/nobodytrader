@@ -17,8 +17,10 @@ from services.auth_service import (
     AuthError,
     AuthStore,
     auth_configured,
+    email_delivery_configured,
     get_auth_store,
     hash_password,
+    send_reset_email,
     issue_token,
     password_needs_rehash,
     public_user,
@@ -245,12 +247,17 @@ def forgot_password(
 
             token = secrets.token_urlsafe(32)
             store.create_password_reset(user["id"], _hash_reset_token(token), int(time.time()) + 1800)
-            # Delivery needs an email provider. The token is stored hashed and
-            # is never returned by this endpoint.
+            if email_delivery_configured():
+                send_reset_email(email, token)
+        configured = email_delivery_configured()
         return {
             "ok": True,
-            "message": "If that account exists, a reset link will be sent when email delivery is configured.",
-            "delivery": "pending",
+            "delivery": "email" if configured else "pending",
+            "message": (
+                "If that account exists, a reset link has been sent."
+                if configured
+                else "If that account exists, a reset link will be sent when email delivery is configured."
+            ),
         }
     except AuthError as exc:
         return _error(exc)

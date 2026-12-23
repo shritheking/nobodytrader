@@ -314,7 +314,10 @@ export default async function handler(req, res) {
       return res.status(201).json({ ok: true, session: publicSession(session, 0) });
     }
     return fail(res, 405, "method_not_allowed", "Method not supported.");
-  } catch {
+  } catch (err) {
+    if (err?.code === "rate_limited") {
+      return fail(res, 429, "rate_limited", "Too many admin key attempts. Please wait and try again.");
+    }
     return fail(res, 502, "store_unavailable", "Sessions backend could not reach its store. Please try again.");
   }
 }
