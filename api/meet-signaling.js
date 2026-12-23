@@ -23,7 +23,8 @@
 //   host-control    POST         {code, peerId, control, to} host only
 //   ice-config      GET          STUN + TURN from env
 
-import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
+import { bodyErrorResponse, currentUser, kv as workspaceKv, readBody, readJson } from "./_workspace.js";
 
 export const config = { api: { bodyParser: false } };
 
@@ -49,41 +50,16 @@ async function kv(command) {
   return data.result;
 }
 
-function authPayload(req) {
-  const secret = process.env.AUTH_SECRET?.trim();
-  if (!secret) return null;
-  const auth = String(req.headers?.authorization || "");
-  let token = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
-  if (!token) {
-    const match = String(req.headers?.cookie || "").match(/(?:^|;\s*)nt_session=([^;]+)/);
-    token = match ? decodeURIComponent(match[1]) : "";
-  }
-  try {
-    const [version, body, signature] = token.split(".");
-    if (version !== "v1" || !body || !signature) return null;
-    const expected = createHmac("sha256", secret).update(`v1.${body}`).digest("base64url");
-    if (expected.length !== signature.length
-      || !timingSafeEqual(Buffer.from(expected), Buffer.from(signature))) return null;
-    const payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
-    return payload.exp > Math.floor(Date.now() / 1000) ? payload : null;
-  } catch {
-    return null;
-  }
-}
-
-async function readBody(req) {
-  if (req.body && typeof req.body === "object") return req.body;
-  const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
-  const raw = Buffer.concat(chunks).toString("utf8");
-  return raw ? JSON.parse(raw) : {};
-}
-
 function meetingCode() {
   const letters = "abcdefghijklmnopqrstuvwxyz";
   const part = (n) => Array.from({ length: n },
-    () => letters[Math.floor(Math.random() * letters.length)]).join("");
+    () => letters[randomInt(letters.length)]).join("");
   return `${part(3)}-${part(4)}-${part(3)}`;
+}
+
+async function refreshMeetingTtl(code) {
+  await kv(["EXPIRE", presenceKey(code), 3600]);
+  await kv(["EXPIRE", meetKey(code), 3600]);
 }
 
 const meetKey = (code) => `nt:meet:${code}`;
@@ -108,7 +84,20 @@ async function participants(code) {
       } catch { /* ignore malformed presence */ }
     }
   }
-  return list.map(({ ts, ...peer }) => peer);
+  return list.map(({ ts, userId, ...peer }) => peer);
+}
+
+async function loadPeer(code, peerId) {
+  if (!peerId) return null;
+  const raw = await kv(["HGET", presenceKey(code), String(peerId)]);
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
+function publicPeer(peer) {
+  if (!peer) return null;
+  const { ts, userId, ...rest } = peer;
+  return rest;
 }
 
 async function deliver(code, to, message) {
@@ -132,6 +121,55 @@ function fail(res, status, error, message) {
   return res.status(status).json({ ok: false, error, message });
 }
 
+function publicMeeting(meeting, includeCode) {
+  const item = { ...meeting };
+  if (!includeCode) {
+    delete item.code;
+    delete item.joinPath;
+  }
+  return item;
+}
+
+async function canAccessMeeting(user, meeting) {
+  if (!user || !meeting) return false;
+  if (user.role === "admin" || user.role === "mentor") return true;
+  if (meeting.hostUserId && meeting.hostUserId === user.id) return true;
+  const sessions = await readJson("nt:ws:sessions", []);
+  const session = sessions.find((row) => row.meetCode === meeting.code);
+  if (!session) return false;
+  const raw = await workspaceKv(["GET", `nt:ws:rsv:${session.id}:${user.id}`]);
+  return Boolean(raw);
+}
+
+async function requireMeetingAccess(req, res, code) {
+  const user = await currentUser(req);
+  if (!user) {
+    fail(res, 401, "unauthorized", "Please sign in to continue.");
+    return null;
+  }
+  const meeting = await getMeeting(code);
+  if (!meeting) {
+    fail(res, 404, "not_found", "Meeting not found. Check the code.");
+    return null;
+  }
+  if (!(await canAccessMeeting(user, meeting))) {
+    fail(res, 403, "forbidden", "You do not have access to this meeting.");
+    return null;
+  }
+  return { user, meeting };
+}
+
+async function requireOwnedPeer(req, res, code, claimedPeerId) {
+  const access = await requireMeetingAccess(req, res, code);
+  if (!access) return null;
+  const peer = await loadPeer(code, claimedPeerId);
+  if (!peer || peer.userId !== access.user.id) {
+    fail(res, 403, "forbidden", "That meeting peer does not belong to you.");
+    return null;
+  }
+  return { ...access, peer };
+}
+
 export default async function handler(req, res) {
   const action = String(req.query?.action || "status").toLowerCase();
   const missing = missingEnv();
@@ -146,7 +184,13 @@ export default async function handler(req, res) {
     });
   }
   if (action === "ice-config") {
-    return res.status(200).json({ ok: true, provider: "nobody-meet", iceServers: iceServers() });
+    try {
+      const user = await currentUser(req);
+      if (!user) return fail(res, 401, "unauthorized", "Please sign in to continue.");
+      return res.status(200).json({ ok: true, provider: "nobody-meet", iceServers: iceServers() });
+    } catch {
+      return fail(res, 502, "meet_request_failed", "Nobody Meet signaling could not reach its store. Please try again.");
+    }
   }
   if (missing.length) {
     return res.status(503).json({
@@ -157,8 +201,16 @@ export default async function handler(req, res) {
 
   try {
     if (req.method === "POST" && action === "create-meeting") {
-      const user = authPayload(req);
+      const user = await currentUser(req);
       if (!user) return fail(res, 401, "unauthorized", "Sign in to schedule a Nobody Meet session.");
+      if (user.role !== "admin" && user.role !== "mentor") {
+        return fail(res, 403, "forbidden", "Mentor or administrator role required.");
+      }
+      const created = await kv(["INCR", `nt:rl:meetcreate:${user.id}`]);
+      if (created === 1) await kv(["EXPIRE", `nt:rl:meetcreate:${user.id}`, 900]);
+      if (created > Number(process.env.MEET_CREATE_RATE_LIMIT || 10)) {
+        return fail(res, 429, "rate_limited", "Too many meetings created. Please wait and try again.");
+      }
       const body = await readBody(req);
       const title = String(body.title || "").trim();
       if (!title || title.length > 200) return fail(res, 422, "invalid_title", "Enter a session title.");
@@ -168,8 +220,8 @@ export default async function handler(req, res) {
         id: `meet-${randomUUID().replace(/-/g, "").slice(0, 12)}`,
         code, title,
         agenda: String(body.agenda || "").slice(0, 2000),
-        hostName: String(body.hostName || body.host_name || user.email || "Host").slice(0, 80),
-        hostUserId: user.sub,
+        hostName: String(body.hostName || body.host_name || user.name || "Host").slice(0, 80),
+        hostUserId: user.id,
         startTime: body.startTime || body.start_time || null,
         durationMinutes: Math.min(1440, Math.max(5, Number(body.durationMinutes || body.duration || 60))),
         timezone: String(body.timezone || "Asia/Kolkata"),
@@ -183,14 +235,19 @@ export default async function handler(req, res) {
     }
 
     if (req.method === "GET" && action === "list-meetings") {
+      const user = await currentUser(req);
       const codes = (await kv(["SMEMBERS", "nt:meet:index"])) || [];
       const meetings = [];
       for (const code of codes) {
         const meeting = await getMeeting(code);
         if (meeting && ["scheduled", "live"].includes(meeting.status)) {
           const peers = await participants(code);
-          meetings.push({ ...meeting, participantCount: peers.length,
-            status: peers.length ? "live" : meeting.status });
+          const allowed = user ? await canAccessMeeting(user, meeting) : false;
+          meetings.push({
+            ...publicMeeting(meeting, allowed),
+            participantCount: peers.length,
+            status: peers.length ? "live" : meeting.status,
+          });
         }
       }
       meetings.sort((a, b) => String(a.startTime || a.createdAt).localeCompare(String(b.startTime || b.createdAt)));
@@ -198,17 +255,18 @@ export default async function handler(req, res) {
     }
 
     if (req.method === "GET" && action === "get-meeting") {
-      const meeting = await getMeeting(String(req.query?.code || "").toLowerCase());
-      if (!meeting) return fail(res, 404, "not_found", "Meeting not found. Check the code.");
-      return res.status(200).json({ ok: true, provider: "nobody-meet", meeting });
+      const access = await requireMeetingAccess(req, res, String(req.query?.code || "").toLowerCase());
+      if (!access) return;
+      return res.status(200).json({ ok: true, provider: "nobody-meet", meeting: access.meeting });
     }
 
     if (req.method === "POST" && action === "cancel-meeting") {
       const code = String(req.query?.code || "").toLowerCase();
       const meeting = await getMeeting(code);
       if (!meeting) return fail(res, 404, "not_found", "Meeting not found.");
-      const user = authPayload(req);
-      if (!user || (meeting.hostUserId !== user.sub && user.role !== "admin")) {
+      const user = await currentUser(req);
+      if (!user) return fail(res, 401, "unauthorized", "Please sign in to continue.");
+      if (meeting.hostUserId !== user.id && user.role !== "admin") {
         return fail(res, 403, "forbidden", "Only the host or an admin can cancel this meeting.");
       }
       meeting.status = "cancelled";
@@ -219,23 +277,28 @@ export default async function handler(req, res) {
     if (req.method === "POST" && action === "join") {
       const body = await readBody(req);
       const code = String(body.code || "").toLowerCase();
-      const meeting = await getMeeting(code);
-      if (!meeting || ["cancelled", "ended"].includes(meeting.status)) {
+      const access = await requireMeetingAccess(req, res, code);
+      if (!access) return;
+      const meeting = access.meeting;
+      if (["cancelled", "ended"].includes(meeting.status)) {
         return fail(res, 404, "not_found", "Meeting not found or already ended.");
       }
-      const user = authPayload(req);
-      const role = user && (meeting.hostUserId === user.sub || user.role === "admin")
+      const user = access.user;
+      const role = meeting.hostUserId === user.id || user.role === "admin" || user.role === "mentor"
         ? "host" : "participant";
+      let peerId = randomUUID().replace(/-/g, "");
+      while (await loadPeer(code, peerId)) peerId = randomUUID().replace(/-/g, "");
       const peer = {
-        peerId: String(body.peerId || randomUUID().replace(/-/g, "").slice(0, 12)),
-        name: String(body.name || "Trader").slice(0, 60),
+        peerId,
+        userId: user.id,
+        name: String(user.name || "Trader").slice(0, 60),
         role, mic: false, cam: false, hand: false, sharing: false, ts: Date.now(),
       };
       const existing = await participants(code);
       await kv(["HSET", presenceKey(code), peer.peerId, JSON.stringify(peer)]);
       await kv(["EXPIRE", presenceKey(code), 3600]);
       for (const other of existing) {
-        await deliver(code, other.peerId, { type: "peer-joined", peer: { ...peer, ts: undefined } });
+        await deliver(code, other.peerId, { type: "peer-joined", peer: publicPeer(peer) });
       }
       return res.status(200).json({
         ok: true, type: "welcome", code, peerId: peer.peerId, role,
@@ -246,15 +309,16 @@ export default async function handler(req, res) {
     if (req.method === "POST" && action === "presence") {
       const body = await readBody(req);
       const code = String(body.code || "").toLowerCase();
-      const raw = await kv(["HGET", presenceKey(code), String(body.peerId || "")]);
-      if (!raw) return fail(res, 404, "not_found", "Peer not in meeting.");
-      const peer = { ...JSON.parse(raw),
+      const owned = await requireOwnedPeer(req, res, code, String(body.peerId || ""));
+      if (!owned) return;
+      const peer = { ...owned.peer,
         mic: Boolean(body.mic), cam: Boolean(body.cam),
         hand: Boolean(body.hand), sharing: Boolean(body.sharing), ts: Date.now() };
       await kv(["HSET", presenceKey(code), peer.peerId, JSON.stringify(peer)]);
+      await refreshMeetingTtl(code);
       for (const other of await participants(code)) {
         if (other.peerId !== peer.peerId) {
-          await deliver(code, other.peerId, { type: "presence", peer: { ...peer, ts: undefined } });
+          await deliver(code, other.peerId, { type: "presence", peer: publicPeer(peer) });
         }
       }
       return res.status(200).json({ ok: true });
@@ -263,33 +327,40 @@ export default async function handler(req, res) {
     if (req.method === "POST" && action === "leave") {
       const body = await readBody(req);
       const code = String(body.code || "").toLowerCase();
-      await kv(["HDEL", presenceKey(code), String(body.peerId || "")]);
+      const owned = await requireOwnedPeer(req, res, code, String(body.peerId || ""));
+      if (!owned) return;
+      await kv(["HDEL", presenceKey(code), owned.peer.peerId]);
       for (const other of await participants(code)) {
-        await deliver(code, other.peerId, { type: "peer-left", peerId: body.peerId });
+        await deliver(code, other.peerId, { type: "peer-left", peerId: owned.peer.peerId });
       }
       return res.status(200).json({ ok: true });
     }
 
     if (req.method === "POST" && action === "signal") {
       const body = await readBody(req);
+      const code = String(body.code || "").toLowerCase();
+      const owned = await requireOwnedPeer(req, res, code, String(body.peerId || body.from || ""));
+      if (!owned) return;
       if (!["offer", "answer", "ice"].includes(body.type)) {
         return fail(res, 422, "invalid_signal", "Signal type must be offer, answer or ice.");
       }
-      await deliver(String(body.code || "").toLowerCase(), String(body.to || ""),
-        { type: body.type, from: body.from, payload: body.payload });
+      await deliver(code, String(body.to || ""),
+        { type: body.type, from: owned.peer.peerId, payload: body.payload });
       return res.status(200).json({ ok: true });
     }
 
     if (req.method === "POST" && action === "chat") {
       const body = await readBody(req);
       const code = String(body.code || "").toLowerCase();
+      const owned = await requireOwnedPeer(req, res, code, String(body.peerId || ""));
+      if (!owned) return;
       const text = String(body.text || "").trim().slice(0, 1000);
       if (!text) return fail(res, 422, "empty_chat", "Message is empty.");
       for (const other of await participants(code)) {
-        if (other.peerId !== body.peerId) {
+        if (other.peerId !== owned.peer.peerId) {
           await deliver(code, other.peerId, {
-            type: "chat", from: body.peerId,
-            name: String(body.name || "Trader").slice(0, 60), text,
+            type: "chat", from: owned.peer.peerId,
+            name: owned.peer.name, text,
             at: new Date().toISOString(),
           });
         }
@@ -300,9 +371,10 @@ export default async function handler(req, res) {
     if (req.method === "POST" && action === "host-control") {
       const body = await readBody(req);
       const code = String(body.code || "").toLowerCase();
+      const owned = await requireOwnedPeer(req, res, code, String(body.peerId || ""));
+      if (!owned) return;
+      if (owned.peer.role !== "host") return fail(res, 403, "forbidden", "Only the host can do that.");
       const peers = await participants(code);
-      const me = peers.find((p) => p.peerId === body.peerId);
-      if (!me || me.role !== "host") return fail(res, 403, "forbidden", "Only the host can do that.");
       if (body.control === "end") {
         const meeting = await getMeeting(code);
         if (meeting) {
@@ -310,28 +382,47 @@ export default async function handler(req, res) {
           await kv(["SET", meetKey(code), JSON.stringify(meeting)]);
         }
         for (const other of peers) {
-          if (other.peerId !== body.peerId) await deliver(code, other.peerId, { type: "ended", from: body.peerId });
+          if (other.peerId !== owned.peer.peerId) {
+            await deliver(code, other.peerId, { type: "ended", from: owned.peer.peerId });
+          }
+        }
+      } else if (body.control === "mute-all") {
+        for (const other of peers) {
+          if (other.peerId !== owned.peer.peerId) {
+            await deliver(code, other.peerId, { type: "mute-request", from: owned.peer.peerId });
+          }
         }
       } else if (["mute-request", "remove"].includes(body.control)) {
-        await deliver(code, String(body.to || ""), {
-          type: body.control === "remove" ? "removed" : "mute-request", from: body.peerId,
+        const target = String(body.targetPeerId || body.to || "");
+        await deliver(code, target, {
+          type: body.control === "remove" ? "removed" : "mute-request", from: owned.peer.peerId,
         });
-        if (body.control === "remove") await kv(["HDEL", presenceKey(code), String(body.to || "")]);
+        if (body.control === "remove") {
+          await kv(["SET", `nt:meet:removed:${code}:${target}`, "1", "EX", 120]);
+          await kv(["HDEL", presenceKey(code), target]);
+        }
       } else {
         return fail(res, 422, "invalid_control", "Unknown host control.");
       }
       return res.status(200).json({ ok: true });
     }
 
-    if (req.method === "GET" && action === "poll") {
-      const code = String(req.query?.code || "").toLowerCase();
-      const peerId = String(req.query?.peerId || "");
-      // Refresh own presence heartbeat.
-      const raw = await kv(["HGET", presenceKey(code), peerId]);
-      if (raw) {
-        const peer = { ...JSON.parse(raw), ts: Date.now() };
-        await kv(["HSET", presenceKey(code), peerId, JSON.stringify(peer)]);
+    if ((req.method === "GET" || req.method === "POST") && action === "poll") {
+      const body = req.method === "POST" ? await readBody(req) : {};
+      const code = String(body.code || req.query?.code || "").toLowerCase();
+      const peerId = String(body.peerId || req.query?.peerId || "");
+      const user = await currentUser(req);
+      if (!user) return fail(res, 401, "unauthorized", "Please sign in to continue.");
+      const removed = await kv(["GET", `nt:meet:removed:${code}:${peerId}`]);
+      if (removed) {
+        await kv(["DEL", `nt:meet:removed:${code}:${peerId}`]);
+        return res.status(200).json({ ok: true, messages: [{ type: "removed" }], participants: [] });
       }
+      const owned = await requireOwnedPeer(req, res, code, peerId);
+      if (!owned) return;
+      const peer = { ...owned.peer, ts: Date.now() };
+      await kv(["HSET", presenceKey(code), owned.peer.peerId, JSON.stringify(peer)]);
+      await refreshMeetingTtl(code);
       const messages = [];
       for (let i = 0; i < 20; i += 1) {
         const item = await kv(["RPOP", mailboxKey(code, peerId)]);
@@ -345,6 +436,7 @@ export default async function handler(req, res) {
 
     return fail(res, 405, "method_not_allowed", "Method/action not supported.");
   } catch (err) {
+    if (bodyErrorResponse(res, err)) return;
     return res.status(502).json({
       ok: false, error: "meet_request_failed",
       message: "Nobody Meet signaling could not reach its store. Please try again.",

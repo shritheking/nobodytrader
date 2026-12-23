@@ -15,6 +15,8 @@
 // Response keeps the original { ok, source, candles: [{t,o,h,l,c,v}] } shape;
 // extra fields are additive.
 
+import { normalizeSymbol, unsupportedPayload } from "./_symbols.js";
+
 const IST = "Asia/Kolkata";
 const NSE = { tz: IST, openMin: 9 * 60 + 15, closeMin: 15 * 60 + 30, proxy: false, merge: true };
 const FX24 = { tz: "UTC", openMin: 0, closeMin: null, proxy: false, merge: true };
@@ -243,13 +245,18 @@ function formatIst(date) {
 export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Cache-Control", "s-maxage=30, stale-while-revalidate=60");
-  const sym = String(req.query?.symbol || "NIFTY").toUpperCase();
+  const requested = String(req.query?.symbol || "NIFTY");
+  const sym = normalizeSymbol(requested);
   const tfName = String(req.query?.tf || "H1").toUpperCase();
   const cfg = SYMBOLS[sym];
   const tf = TIMEFRAMES[tfName];
-  if (!cfg || !tf) {
+  if (!cfg) {
+    return res.status(400).json(unsupportedPayload(requested));
+  }
+  if (!tf) {
     return res.status(200).json({
       ok: false, source: "yahoo-finance", symbol: sym, timeframe: tfName,
+      live: false, fallback: true, sample: false, dataStatus: "fallback",
       error: `No live candle source is mapped for ${sym} ${tfName}.`, candles: [],
     });
   }
@@ -292,6 +299,7 @@ export default async function handler(req, res) {
     }
     return res.status(200).json({
       ok: true, source: "yahoo-finance", stale, ...meta,
+      live: false, fallback: true, sample: false, dataStatus: "fallback",
       fetched_at: fetchedAt.toISOString(), fetched_at_ist: formatIst(fetchedAt),
       last_candle_complete: candles[candles.length - 1]?.complete ?? null,
       quote_merged: quoteMerged, candles,
@@ -299,6 +307,7 @@ export default async function handler(req, res) {
   } catch (err) {
     return res.status(200).json({
       ok: false, source: "yahoo-finance", stale: false, ...meta,
+      live: false, fallback: true, sample: true, dataStatus: "fallback",
       error: `Yahoo Finance candles could not be reached (${String(err?.message || err)}).`,
       candles: [],
     });

@@ -11,7 +11,9 @@
 // cookie and returned as a bearer token for non-browser clients.
 // Roles: member by default; admin only for ADMIN_EMAILS allowlist emails.
 
-import { createHmac, pbkdf2Sync, randomBytes, timingSafeEqual, randomUUID } from "node:crypto";
+import { createHmac, pbkdf2Sync, randomBytes, timingSafeEqual, randomUUID, createHash } from "node:crypto";
+import bcrypt from "bcryptjs";
+import { bodyErrorResponse, readBody, roleForEmail } from "./_workspace.js";
 
 export const config = { api: { bodyParser: false } };
 
@@ -45,14 +47,16 @@ async function kv(command) {
 const b64url = (buf) => Buffer.from(buf).toString("base64url");
 
 function hashPassword(password) {
-  const salt = randomBytes(16);
-  const digest = pbkdf2Sync(password, salt, ITERATIONS, 32, "sha256");
-  return `pbkdf2_sha256$${ITERATIONS}$${b64url(salt)}$${b64url(digest)}`;
+  return bcrypt.hashSync(password, 12);
 }
 
 function verifyPassword(password, stored) {
   try {
-    const [scheme, iterations, salt, digest] = String(stored).split("$");
+    const value = String(stored || "");
+    if (value.startsWith("$2a$") || value.startsWith("$2b$") || value.startsWith("$2y$")) {
+      return bcrypt.compareSync(password, value);
+    }
+    const [scheme, iterations, salt, digest] = value.split("$");
     if (scheme !== "pbkdf2_sha256") return false;
     const candidate = pbkdf2Sync(
       password, Buffer.from(salt, "base64url"), Number(iterations), 32, "sha256",
@@ -62,6 +66,53 @@ function verifyPassword(password, stored) {
   } catch {
     return false;
   }
+}
+
+function passwordNeedsRehash(stored) {
+  return !String(stored || "").startsWith("$2");
+}
+
+function hashResetToken(token) {
+  return createHash("sha256").update(String(token)).digest("hex");
+}
+
+function emailConfigured() {
+  return Boolean(
+    process.env.RESEND_API_KEY?.trim()
+    && process.env.EMAIL_FROM?.trim()
+    && process.env.APP_BASE_URL?.trim(),
+  );
+}
+
+async function sendResetEmail(email, token) {
+  if (!emailConfigured()) return false;
+  const base = process.env.APP_BASE_URL.trim().replace(/\/$/, "");
+  const link = `${base}/#reset-password?email=${encodeURIComponent(email)}&token=${encodeURIComponent(token)}`;
+  try {
+    const response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${process.env.RESEND_API_KEY.trim()}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: process.env.EMAIL_FROM.trim(),
+        to: [email],
+        subject: "Reset your NobodyTrader password",
+        text: `Use this link to choose a new password. It expires in 30 minutes.\n\n${link}\n`,
+      }),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+function resetHashesMatch(left, right) {
+  const a = Buffer.from(String(left || ""));
+  const b = Buffer.from(String(right || ""));
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
 }
 
 function sign(payload) {
@@ -88,12 +139,6 @@ function parseToken(token) {
   }
 }
 
-function roleForEmail(email) {
-  const admins = (process.env.ADMIN_EMAILS || "")
-    .split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
-  return admins.includes(email.toLowerCase()) ? "admin" : "member";
-}
-
 function publicUser(user) {
   const initials = user.name.split(/\s+/).slice(0, 2).map((p) => p[0]).join("").toUpperCase() || "NT";
   return {
@@ -103,14 +148,6 @@ function publicUser(user) {
     avatarInitials: initials, bio: "", specialty: "", country: "India",
     preferredLanguage: "English", experience: "",
   };
-}
-
-async function readBody(req) {
-  if (req.body && typeof req.body === "object") return req.body;
-  const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
-  const raw = Buffer.concat(chunks).toString("utf8");
-  return raw ? JSON.parse(raw) : {};
 }
 
 function tokenFromRequest(req) {
@@ -123,10 +160,15 @@ function tokenFromRequest(req) {
 
 async function rateLimit(req, action, email) {
   const ip = String(req.headers?.["x-forwarded-for"] || "unknown").split(",")[0].trim();
+  const limit = Number(process.env.AUTH_RATE_LIMIT || 20);
   const key = `nt:rl:${action}:${ip}:${email}`;
   const count = await kv(["INCR", key]);
   if (count === 1) await kv(["EXPIRE", key, 900]);
-  return count <= Number(process.env.AUTH_RATE_LIMIT || 20);
+  const ipKey = `nt:rl:${action}:ip:${ip}`;
+  const ipCount = await kv(["INCR", ipKey]);
+  if (ipCount === 1) await kv(["EXPIRE", ipKey, 900]);
+  const ipLimit = Number(process.env.AUTH_IP_RATE_LIMIT || Math.max(limit * 3, 60));
+  return count <= limit && ipCount <= ipLimit;
 }
 
 async function issueSession(res, user, status = 200) {
@@ -142,7 +184,7 @@ async function issueSession(res, user, status = 200) {
   const secure = String(reqProto(res)).includes("https");
   res.setHeader("Set-Cookie",
     `${COOKIE}=${encodeURIComponent(token)}; Max-Age=${TTL}; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`);
-  return res.status(status).json({ ok: true, user: publicUser(user), token, expires_at: exp });
+  return res.status(status).json({ ok: true, user: publicUser(user), expires_at: exp });
 }
 
 function reqProto(res) {
@@ -198,7 +240,7 @@ export default async function handler(req, res) {
       const password = String(body.password || "");
       if (!EMAIL_RE.test(email)) return fail(res, 422, "invalid_email", "Enter a valid email address.");
       if (name.length < 2 || name.length > 80) return fail(res, 422, "invalid_name", "Enter your name (2-80 characters).");
-      if (password.length < 8 || password.length > 128) return fail(res, 422, "weak_password", "Password must be at least 8 characters.");
+      if (password.length < 8 || password.length > 72) return fail(res, 422, "weak_password", "Password must be 8 to 72 characters.");
       if (!(await rateLimit(req, "signup", email))) return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
       if (await kv(["GET", `nt:user:${email}`])) {
         return fail(res, 409, "email_exists", "An account with this email already exists. Please sign in.");
@@ -228,6 +270,7 @@ export default async function handler(req, res) {
       }
       if (user.status === "suspended") return fail(res, 403, "suspended", "This account is suspended.");
       user.role = roleForEmail(email);
+      if (passwordNeedsRehash(user.passwordHash)) user.passwordHash = hashPassword(String(body.password || ""));
       await kv(["SET", `nt:user:${email}`, JSON.stringify(user)]);
       return issueSession(res, user);
     }
@@ -241,7 +284,9 @@ export default async function handler(req, res) {
     if (req.method === "POST" && action === "logout") {
       const payload = parseToken(tokenFromRequest(req));
       if (payload?.jti) await kv(["DEL", `nt:session:${payload.jti}`]);
-      res.setHeader("Set-Cookie", `${COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax`);
+      const secure = String(req.headers?.["x-forwarded-proto"] || "").includes("https");
+      res.setHeader("Set-Cookie",
+        `${COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`);
       return res.status(200).json({ ok: true, message: "Signed out." });
     }
 
@@ -253,18 +298,68 @@ export default async function handler(req, res) {
         return fail(res, 401, "invalid_credentials", "Current password is incorrect.");
       }
       const next = String(body.new_password || "");
-      if (next.length < 8 || next.length > 128) return fail(res, 422, "weak_password", "Password must be at least 8 characters.");
+      if (next.length < 8 || next.length > 72) return fail(res, 422, "weak_password", "Password must be 8 to 72 characters.");
       user.passwordHash = hashPassword(next);
       user.tokenVersion += 1; // invalidates every previously issued token
       await kv(["SET", `nt:user:${user.email}`, JSON.stringify(user)]);
       return issueSession(res, user);
     }
 
+    if (req.method === "POST" && action === "forgot-password") {
+      const body = await readBody(req);
+      const email = String(body.email || "").trim().toLowerCase();
+      if (!(await rateLimit(req, "reset", email))) return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
+      const raw = email ? await kv(["GET", `nt:user:${email}`]) : null;
+      if (raw) {
+        const token = randomBytes(32).toString("base64url");
+        await kv(["SET", `nt:reset:${email}`, JSON.stringify({
+          tokenHash: hashResetToken(token),
+          exp: Math.floor(Date.now() / 1000) + 1800,
+        }), "EX", 1800]);
+        if (emailConfigured()) await sendResetEmail(email, token);
+      }
+      const configured = emailConfigured();
+      return res.status(200).json({
+        ok: true,
+        delivery: configured ? "email" : "pending",
+        message: configured
+          ? "If that account exists, a reset link has been sent."
+          : "If that account exists, a reset link will be sent when email delivery is configured.",
+      });
+    }
+
+    if (req.method === "POST" && action === "reset-password") {
+      const body = await readBody(req);
+      const email = String(body.email || "").trim().toLowerCase();
+      const token = String(body.token || "");
+      const next = String(body.new_password || "");
+      if (!(await rateLimit(req, "reset-confirm", email))) return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
+      if (next.length < 8 || next.length > 72) return fail(res, 422, "weak_password", "Password must be 8 to 72 characters.");
+      const userRaw = await kv(["GET", `nt:user:${email}`]);
+      const user = userRaw ? JSON.parse(userRaw) : null;
+      const resetRaw = await kv([
+        "EVAL",
+        "local raw = redis.call('GET', KEYS[1]); if not raw then return false end; local ok, data = pcall(cjson.decode, raw); if (not ok) or data.tokenHash ~= ARGV[1] or tonumber(data.exp) <= tonumber(ARGV[2]) then return false end; redis.call('DEL', KEYS[1]); return raw;",
+        "1",
+        `nt:reset:${email}`,
+        hashResetToken(token),
+        String(Math.floor(Date.now() / 1000)),
+      ]);
+      if (!resetRaw || !user) {
+        return fail(res, 400, "invalid_reset", "This reset link is invalid or has expired.");
+      }
+      user.passwordHash = hashPassword(next);
+      user.tokenVersion = Number(user.tokenVersion || 1) + 1;
+      await kv(["SET", `nt:user:${email}`, JSON.stringify(user)]);
+      return issueSession(res, user);
+    }
+
     return fail(res, 405, "method_not_allowed", "Method/action not supported.");
   } catch (err) {
+    if (bodyErrorResponse(res, err)) return;
     return res.status(502).json({
       ok: false, error: "auth_request_failed",
-      message: "Auth backend could not reach its database. Please try again.",
+      message: "Auth backend could not complete this request. Please try again.",
     });
   }
 }

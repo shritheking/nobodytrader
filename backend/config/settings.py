@@ -74,11 +74,28 @@ class Settings:
         raw = os.getenv("ADMIN_EMAILS", "")
         return {e.strip().lower() for e in raw.split(",") if e.strip()}
 
+    @property
+    def mentor_emails(self) -> set[str]:
+        raw = os.getenv("MENTOR_EMAILS", "")
+        return {e.strip().lower() for e in raw.split(",") if e.strip()}
+
+    @property
+    def session_seat_limit(self) -> int:
+        try:
+            return max(1, int(os.getenv("SESSION_SEAT_LIMIT", "20")))
+        except ValueError:
+            return 20
+
     # --- Nobody Meet (independent WebRTC meetings) ---
     @property
     def meet_db_path(self) -> str:
         default = str(Path(__file__).resolve().parent.parent / "meet.db")
         return os.getenv("MEET_DB_PATH", "").strip() or default
+
+    @property
+    def workspace_db_path(self) -> str:
+        default = str(Path(__file__).resolve().parent.parent / "workspace.db")
+        return os.getenv("WORKSPACE_DB_PATH", "").strip() or default
 
     @property
     def turn_urls(self) -> list[str]:

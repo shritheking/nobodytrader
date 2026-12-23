@@ -1,1 +1,18 @@
-{"$schema":"https://openapi.vercel.sh/vercel.json","buildCommand":"npm run build","framework":"vite","outputDirectory":"dist","rewrites":[{"destination":"/api/auth?action=:action","source":"/api/auth/:action"},{"destination":"/index.html","source":"/((?!api/).*)"}]}
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm run build && cp pipforge_trading_chart_v7.html dist/index.html && cp pipforge_trading_chart_v7.html dist/pipforge_trading_chart_v7.html",
+  "framework": "vite",
+  "outputDirectory": "dist",
+  "rewrites": [
+    { "source": "/api/auth/:action", "destination": "/api/auth?action=:action" },
+    { "source": "/api/fyers/status", "destination": "/api/fyers-status" },
+    { "source": "/api/market/candles", "destination": "/api/market?kind=candles" },
+    { "source": "/api/market/quotes", "destination": "/api/market?kind=quotes" },
+    { "source": "/api/sessions/market", "destination": "/api/sessions?kind=market" },
+    { "source": "/api/sessions/reservations", "destination": "/api/sessions?kind=mine" },
+    { "source": "/api/sessions/:id/reserve", "destination": "/api/sessions?kind=reserve&id=:id" },
+    { "source": "/api/sessions/:id/reservations", "destination": "/api/sessions?kind=session-reservations&id=:id" },
+    { "source": "/api/sessions/:id", "destination": "/api/sessions?kind=one&id=:id" },
+    { "source": "/((?!api/).*)", "destination": "/index.html" }
+  ]
+}

@@ -3,6 +3,8 @@
 // ticker, and returned with fetch time (UTC + IST), stale flag and delay note.
 // Response keeps the original { ok, source, quotes: { TICKER: {...} } } shape.
 
+import { isSupportedSymbol, toTicker, unsupportedPayload } from "./_symbols.js";
+
 const DEFAULT_TICKERS = [
   "FX:EURUSD", "FX:GBPUSD", "FX:USDJPY", "FX_IDC:USDINR", "FX:AUDUSD",
   "FX:USDCAD", "FX:USDCHF", "FX:NZDUSD", "FX:EURGBP", "FX:EURJPY", "FX:GBPJPY",
@@ -31,14 +33,22 @@ export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Cache-Control", "s-maxage=5, stale-while-revalidate=10");
   const raw = typeof req.query?.tickers === "string" ? req.query.tickers : "";
-  const tickers = raw
+  const requested = raw
     ? raw.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 40)
+    : [];
+  if (requested.some((symbol) => !isSupportedSymbol(symbol))) {
+    const bad = requested.find((symbol) => !isSupportedSymbol(symbol));
+    return res.status(400).json(unsupportedPayload(bad));
+  }
+  const tickers = raw
+    ? requested.map((symbol) => toTicker(symbol)).filter(Boolean).slice(0, 40)
     : DEFAULT_TICKERS;
   const isDefault = !raw;
   if (isDefault && cache && Date.now() - cache.at < 5000) {
     const fetchedAt = new Date(cache.at);
     return res.status(200).json({
       ok: true, source: "tradingview", stale: false,
+      live: false, fallback: true, sample: false, dataStatus: "fallback",
       fetched_at: fetchedAt.toISOString(), fetched_at_ist: formatIst(fetchedAt),
       delay_note: DELAY_NOTE, quotes: cache.quotes,
     });
@@ -76,6 +86,7 @@ export default async function handler(req, res) {
     if (isDefault) cache = { at: fetchedAt.getTime(), quotes };
     return res.status(200).json({
       ok: true, source: "tradingview", stale: false,
+      live: false, fallback: true, sample: false, dataStatus: "fallback",
       fetched_at: fetchedAt.toISOString(), fetched_at_ist: formatIst(fetchedAt),
       delay_note: DELAY_NOTE, quotes,
     });
@@ -84,12 +95,14 @@ export default async function handler(req, res) {
       const fetchedAt = new Date(cache.at);
       return res.status(200).json({
         ok: true, source: "tradingview-cache", stale: true,
+        live: false, fallback: true, sample: false, dataStatus: "fallback",
         fetched_at: fetchedAt.toISOString(), fetched_at_ist: formatIst(fetchedAt),
         delay_note: DELAY_NOTE, quotes: cache.quotes,
       });
     }
     return res.status(200).json({
       ok: false, source: "tradingview", stale: false, delay_note: DELAY_NOTE,
+      live: false, fallback: true, sample: true, dataStatus: "fallback",
       error: `TradingView quotes could not be reached (${String(err?.message || err)}).`,
       quotes: {},
     });
