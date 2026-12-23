@@ -209,7 +209,13 @@ export default async function handler(req, res) {
     });
   }
   if (action === "ice-config") {
-    return res.status(200).json({ ok: true, provider: "nobody-meet", iceServers: iceServers() });
+    try {
+      const user = await currentUser(req);
+      if (!user) return fail(res, 401, "unauthorized", "Please sign in to continue.");
+      return res.status(200).json({ ok: true, provider: "nobody-meet", iceServers: iceServers() });
+    } catch {
+      return fail(res, 502, "meet_request_failed", "Nobody Meet signaling could not reach its store. Please try again.");
+    }
   }
   if (missing.length) {
     return res.status(503).json({
@@ -222,6 +228,14 @@ export default async function handler(req, res) {
     if (req.method === "POST" && action === "create-meeting") {
       const user = await currentUser(req);
       if (!user) return fail(res, 401, "unauthorized", "Sign in to schedule a Nobody Meet session.");
+      if (user.role !== "admin" && user.role !== "mentor") {
+        return fail(res, 403, "forbidden", "Mentor or administrator role required.");
+      }
+      const created = await kv(["INCR", `nt:rl:meetcreate:${user.id}`]);
+      if (created === 1) await kv(["EXPIRE", `nt:rl:meetcreate:${user.id}`, 900]);
+      if (created > Number(process.env.MEET_CREATE_RATE_LIMIT || 10)) {
+        return fail(res, 429, "rate_limited", "Too many meetings created. Please wait and try again.");
+      }
       const body = await readBody(req);
       const title = String(body.title || "").trim();
       if (!title || title.length > 200) return fail(res, 422, "invalid_title", "Enter a session title.");

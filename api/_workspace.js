@@ -234,9 +234,18 @@ function clientIp(req) {
   return String(req.headers?.["x-forwarded-for"] || "unknown").split(",")[0].trim() || "unknown";
 }
 
+function adminKeyBucket(req) {
+  return `nt:rl:adminkey:${clientIp(req)}`;
+}
+
+export async function adminKeyLocked(req) {
+  const count = Number(await kv(["GET", adminKeyBucket(req)]) || 0);
+  return count >= 8;
+}
+
 export async function adminKeyLimited(req) {
-  const count = await kv(["INCR", `nt:rl:adminkey:${clientIp(req)}`]);
-  if (count === 1) await kv(["EXPIRE", `nt:rl:adminkey:${clientIp(req)}`, 900]);
+  const count = await kv(["INCR", adminKeyBucket(req)]);
+  if (count === 1) await kv(["EXPIRE", adminKeyBucket(req), 900]);
   return count > 8;
 }
 
@@ -244,15 +253,19 @@ export async function isAdmin(req) {
   const user = await currentUser(req);
   if (user?.role === "admin") return true;
   const provided = String(req.headers?.["x-admin-key"] || "").trim();
+  if (!provided) return false;
+  if (await adminKeyLocked(req)) {
+    const error = new Error("rate_limited");
+    error.code = "rate_limited";
+    throw error;
+  }
   const expected = configuredAdminKey();
-  if (provided && expected && adminKeysMatch(provided, expected)) return true;
-  if (provided) {
-    const limited = await adminKeyLimited(req);
-    if (limited) {
-      const error = new Error("rate_limited");
-      error.code = "rate_limited";
-      throw error;
-    }
+  if (expected && adminKeysMatch(provided, expected)) return true;
+  const limited = await adminKeyLimited(req);
+  if (limited) {
+    const error = new Error("rate_limited");
+    error.code = "rate_limited";
+    throw error;
   }
   return false;
 }

@@ -92,6 +92,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("AUTH_DB_PATH", str(tmp_path / "auth.db"))
     monkeypatch.setenv("MEET_DB_PATH", str(tmp_path / "meet.db"))
     monkeypatch.setenv("AUTH_SECRET", "test-secret-for-unit-tests-only")
+    monkeypatch.setenv("MENTOR_EMAILS", "host@example.com")
     from main import app
 
     return TestClient(app)
@@ -123,6 +124,7 @@ def test_meeting_crud_requires_auth_and_ws_signaling(client):
     assert all("code" not in m for m in public_list)
     assert guest_client.get(f"/api/meet/meetings/{code}").status_code == 401
     assert client.get("/api/meet/meetings/zzz-zzzz-zzz").status_code == 404
+    assert guest_client.get("/api/meet/ice-config").status_code == 401
     ice = client.get("/api/meet/ice-config").json()
     assert ice["iceServers"][0]["urls"][0].startswith("stun:")
 

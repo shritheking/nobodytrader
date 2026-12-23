@@ -59,7 +59,9 @@ def _is_admin_key(x_admin_key: str | None) -> bool:
 
 
 @router.get("/api/meet/ice-config")
-def meet_ice_config():
+def meet_ice_config(request: Request):
+    if _optional_user(request) is None:
+        raise HTTPException(status_code=401, detail="Please sign in to continue.")
     return {"ok": True, "provider": "nobody-meet", "iceServers": ice_servers()}
 
 
@@ -71,11 +73,23 @@ def create_meeting(
     x_admin_key: str | None = Header(default=None),
 ):
     user = _optional_user(request)
-    if user is None and not _is_admin_key(x_admin_key):
+    if user is None:
         raise HTTPException(
             status_code=401,
             detail="Sign in to schedule a Nobody Meet session.",
         )
+    if user.get("role") not in ("admin", "mentor"):
+        raise HTTPException(status_code=403, detail="Mentor or administrator role required.")
+    from services.auth_service import AuthError, rate_limit
+
+    try:
+        rate_limit(
+            f"meet-create:{user['id']}",
+            limit=int(__import__("os").getenv("MEET_CREATE_RATE_LIMIT", "10")),
+            window=900,
+        )
+    except AuthError as exc:
+        raise HTTPException(status_code=429, detail="Too many meetings created. Please wait and try again.") from exc
     meeting = store.create_meeting({
         "title": payload.title.strip(),
         "agenda": payload.agenda,
@@ -148,7 +162,17 @@ def cancel_meeting(
         raise HTTPException(status_code=404, detail="Meeting not found.")
     user = _optional_user(request)
     is_host = bool(user and meeting["host_user_id"] == user["id"])
-    is_admin = bool(user and user["role"] == "admin") or _is_admin_key(x_admin_key)
+    is_admin = bool(user and user["role"] == "admin")
+    if not is_admin and x_admin_key:
+        from api.routes.sessions import _require_admin
+
+        try:
+            _require_admin(request, x_admin_key)
+            is_admin = True
+        except HTTPException as exc:
+            if exc.status_code == 429:
+                raise
+            is_admin = False
     if not (is_host or is_admin):
         raise HTTPException(status_code=403, detail="Only the host or an admin can cancel this meeting.")
     updated = store.set_status(code, "cancelled")

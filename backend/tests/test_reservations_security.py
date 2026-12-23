@@ -235,6 +235,13 @@ def test_admin_api_key_failures_are_limited_and_hide_the_secret(client, monkeypa
     )
     assert blocked.status_code == 429
     assert "correct-admin-key" not in blocked.text
+    locked = client.post(
+        "/api/sessions",
+        json={"title": "Nope"},
+        headers={"x-admin-key": "correct-admin-key"},
+    )
+    assert locked.status_code == 429
+    assert "correct-admin-key" not in locked.text
 
 
 def test_unset_or_short_production_admin_key_is_rejected(client, monkeypatch):

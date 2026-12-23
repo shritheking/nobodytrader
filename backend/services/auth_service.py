@@ -447,6 +447,14 @@ _attempts: dict[str, list[int]] = {}
 _attempts_lock = threading.Lock()
 
 
+def rate_limit_exceeded(key: str, limit: int, window: int = 900) -> bool:
+    now = _now()
+    with _attempts_lock:
+        recent = [t for t in _attempts.get(key, []) if now - t < window]
+        _attempts[key] = recent
+        return len(recent) >= limit
+
+
 def rate_limit(key: str, limit: int | None = None, window: int = 900) -> None:
     max_attempts = limit or int(os.getenv("AUTH_RATE_LIMIT", "20"))
     now = _now()

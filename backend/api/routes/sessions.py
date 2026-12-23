@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from config.settings import settings
-from services.auth_service import AuthError, rate_limit
+from services.auth_service import AuthError, rate_limit, rate_limit_exceeded
 from services.workspace_seed import MARKET_SESSIONS_SEED, SESSION_CATEGORIES, SESSION_STATUSES
 from services.workspace_store import WorkspaceStore, get_workspace_store
 
@@ -89,13 +89,16 @@ def _require_admin(request: Request, x_admin_key: str | None) -> dict | None:
         return user
     provided = (x_admin_key or "").strip()
     expected = _usable_admin_key()
-    if provided and expected and _admin_key_matches(provided, expected):
-        return None
     if provided:
         ip = request.client.host if request.client else "unknown"
         forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        limit_key = f"admin-key:{forwarded or ip}"
+        if rate_limit_exceeded(limit_key, 8, 900):
+            raise HTTPException(status_code=429, detail="Too many admin key attempts. Please wait and try again.")
+        if expected and _admin_key_matches(provided, expected):
+            return None
         try:
-            rate_limit(f"admin-key:{forwarded or ip}", limit=8, window=900)
+            rate_limit(limit_key, limit=8, window=900)
         except AuthError as exc:
             raise HTTPException(status_code=429, detail="Too many admin key attempts. Please wait and try again.") from exc
     raise HTTPException(status_code=403, detail="Administrator role required.")
