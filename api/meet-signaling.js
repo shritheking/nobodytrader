@@ -130,15 +130,31 @@ function publicMeeting(meeting, includeCode) {
   return item;
 }
 
+function hasHostRole(user) {
+  return Boolean(user && (user.role === "admin" || user.role === "mentor"));
+}
+
 async function canAccessMeeting(user, meeting) {
   if (!user || !meeting) return false;
-  if (user.role === "admin" || user.role === "mentor") return true;
-  if (meeting.hostUserId && meeting.hostUserId === user.id) return true;
+  if (hasHostRole(user)) return true;
   const sessions = await readJson("nt:ws:sessions", []);
   const session = sessions.find((row) => row.meetCode === meeting.code);
   if (!session) return false;
   const raw = await workspaceKv(["GET", `nt:ws:rsv:${session.id}:${user.id}`]);
   return Boolean(raw);
+}
+
+async function syncPeerRole(code, peer, user) {
+  const expectedRole = hasHostRole(user) ? "host" : "participant";
+  if (peer.role === expectedRole) return peer;
+  const updated = { ...peer, role: expectedRole, ts: Date.now() };
+  await kv(["HSET", presenceKey(code), updated.peerId, JSON.stringify(updated)]);
+  for (const other of await participants(code)) {
+    if (other.peerId !== updated.peerId) {
+      await deliver(code, other.peerId, { type: "presence", peer: publicPeer(updated) });
+    }
+  }
+  return updated;
 }
 
 async function requireMeetingAccess(req, res, code) {
@@ -266,7 +282,9 @@ export default async function handler(req, res) {
       if (!meeting) return fail(res, 404, "not_found", "Meeting not found.");
       const user = await currentUser(req);
       if (!user) return fail(res, 401, "unauthorized", "Please sign in to continue.");
-      if (meeting.hostUserId !== user.id && user.role !== "admin") {
+      const canCancel = user.role === "admin"
+        || (user.role === "mentor" && meeting.hostUserId === user.id);
+      if (!canCancel) {
         return fail(res, 403, "forbidden", "Only the host or an admin can cancel this meeting.");
       }
       meeting.status = "cancelled";
@@ -284,8 +302,7 @@ export default async function handler(req, res) {
         return fail(res, 404, "not_found", "Meeting not found or already ended.");
       }
       const user = access.user;
-      const role = meeting.hostUserId === user.id || user.role === "admin" || user.role === "mentor"
-        ? "host" : "participant";
+      const role = hasHostRole(user) ? "host" : "participant";
       let peerId = randomUUID().replace(/-/g, "");
       while (await loadPeer(code, peerId)) peerId = randomUUID().replace(/-/g, "");
       const peer = {
@@ -311,7 +328,8 @@ export default async function handler(req, res) {
       const code = String(body.code || "").toLowerCase();
       const owned = await requireOwnedPeer(req, res, code, String(body.peerId || ""));
       if (!owned) return;
-      const peer = { ...owned.peer,
+      const synced = await syncPeerRole(code, owned.peer, owned.user);
+      const peer = { ...synced,
         mic: Boolean(body.mic), cam: Boolean(body.cam),
         hand: Boolean(body.hand), sharing: Boolean(body.sharing), ts: Date.now() };
       await kv(["HSET", presenceKey(code), peer.peerId, JSON.stringify(peer)]);
@@ -371,31 +389,47 @@ export default async function handler(req, res) {
     if (req.method === "POST" && action === "host-control") {
       const body = await readBody(req);
       const code = String(body.code || "").toLowerCase();
-      const owned = await requireOwnedPeer(req, res, code, String(body.peerId || ""));
-      if (!owned) return;
-      if (owned.peer.role !== "host") return fail(res, 403, "forbidden", "Only the host can do that.");
+      const user = await currentUser(req);
+      if (!user) return fail(res, 401, "unauthorized", "Please sign in to continue.");
+      const meeting = await getMeeting(code);
+      if (!meeting) return fail(res, 404, "not_found", "Meeting not found. Check the code.");
+      const existingPeer = await loadPeer(code, String(body.peerId || ""));
+      if (!existingPeer || existingPeer.userId !== user.id) {
+        return fail(res, 403, "forbidden", "That meeting peer does not belong to you.");
+      }
+      const syncedPeer = await syncPeerRole(code, existingPeer, user);
+      if (!hasHostRole(user)) {
+        return fail(res, 403, "forbidden", "Only the host can do that.");
+      }
       const peers = await participants(code);
       if (body.control === "end") {
-        const meeting = await getMeeting(code);
-        if (meeting) {
-          meeting.status = "ended";
-          await kv(["SET", meetKey(code), JSON.stringify(meeting)]);
-        }
+        meeting.status = "ended";
+        await kv(["SET", meetKey(code), JSON.stringify(meeting)]);
         for (const other of peers) {
-          if (other.peerId !== owned.peer.peerId) {
-            await deliver(code, other.peerId, { type: "ended", from: owned.peer.peerId });
+          if (other.peerId !== syncedPeer.peerId) {
+            await deliver(code, other.peerId, { type: "ended", from: syncedPeer.peerId });
           }
         }
       } else if (body.control === "mute-all") {
         for (const other of peers) {
-          if (other.peerId !== owned.peer.peerId) {
-            await deliver(code, other.peerId, { type: "mute-request", from: owned.peer.peerId });
+          if (other.peerId !== syncedPeer.peerId) {
+            await deliver(code, other.peerId, { type: "mute-request", from: syncedPeer.peerId });
           }
         }
       } else if (["mute-request", "remove"].includes(body.control)) {
         const target = String(body.targetPeerId || body.to || "");
+        if (!target || target === syncedPeer.peerId) {
+          return fail(res, 422, "invalid_target", "Choose another participant.");
+        }
+        const targetPeer = await loadPeer(code, target);
+        if (!targetPeer) {
+          return fail(res, 404, "not_found", "Participant not found.");
+        }
+        if (body.control === "remove" && targetPeer.role === "host") {
+          return fail(res, 403, "forbidden", "Cannot remove another host.");
+        }
         await deliver(code, target, {
-          type: body.control === "remove" ? "removed" : "mute-request", from: owned.peer.peerId,
+          type: body.control === "remove" ? "removed" : "mute-request", from: syncedPeer.peerId,
         });
         if (body.control === "remove") {
           await kv(["SET", `nt:meet:removed:${code}:${target}`, "1", "EX", 120]);
@@ -420,7 +454,8 @@ export default async function handler(req, res) {
       }
       const owned = await requireOwnedPeer(req, res, code, peerId);
       if (!owned) return;
-      const peer = { ...owned.peer, ts: Date.now() };
+      const synced = await syncPeerRole(code, owned.peer, owned.user);
+      const peer = { ...synced, ts: Date.now() };
       await kv(["HSET", presenceKey(code), owned.peer.peerId, JSON.stringify(peer)]);
       await refreshMeetingTtl(code);
       const messages = [];

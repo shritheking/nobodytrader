@@ -225,7 +225,7 @@ class MeetRoom:
         if self.peers.pop(peer_id, None) is not None:
             await self._broadcast({"type": "peer-left", "peerId": peer_id})
 
-    async def handle(self, peer_id: str, message: dict) -> None:
+    async def handle(self, peer_id: str, message: dict, is_host_fn=None) -> None:
         peer = self.peers.get(peer_id)
         if peer is None or self.ended:
             return
@@ -236,7 +236,18 @@ class MeetRoom:
                 return
         msg_type = str(message.get("type") or "")
 
-        if msg_type in self.HOST_ONLY and peer.role != "host":
+        if is_host_fn is not None:
+            is_host = bool(is_host_fn())
+            expected_role = "host" if is_host else "participant"
+            if peer.role != expected_role:
+                peer.role = expected_role
+                await self._broadcast(
+                    {"type": "presence", "peer": peer.presence()}, exclude=peer_id
+                )
+        else:
+            is_host = peer.role == "host"
+
+        if msg_type in self.HOST_ONLY and not is_host:
             await peer.send({
                 "type": "error",
                 "message": "Only the host can do that.",
@@ -272,15 +283,27 @@ class MeetRoom:
                 {"type": "presence", "peer": peer.presence()}, exclude=peer_id
             )
         elif msg_type == "mute-request":
-            target = self.peers.get(str(message.get("to") or ""))
+            target_id = str(message.get("to") or "")
+            if not target_id or target_id == peer_id:
+                await peer.send({"type": "error", "message": "Choose another participant."})
+                return
+            target = self.peers.get(target_id)
             if target is not None:
                 await target.send({"type": "mute-request", "from": peer_id})
         elif msg_type == "remove":
             target_id = str(message.get("to") or "")
+            if not target_id or target_id == peer_id:
+                await peer.send({"type": "error", "message": "Choose another participant."})
+                return
             target = self.peers.get(target_id)
-            if target is not None and target.role != "host":
-                await target.send({"type": "removed", "from": peer_id})
-                await self.leave(target_id)
+            if target is None:
+                await peer.send({"type": "error", "message": "Participant not found."})
+                return
+            if target.role == "host":
+                await peer.send({"type": "error", "message": "Cannot remove another host."})
+                return
+            await target.send({"type": "removed", "from": peer_id})
+            await self.leave(target_id)
         elif msg_type == "end":
             self.ended = True
             await self._broadcast({"type": "ended", "from": peer_id})

@@ -8,6 +8,7 @@ WS:    /ws/meet/{code}?name=<display name>
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import secrets
@@ -106,12 +107,25 @@ def create_meeting(
     return {"ok": True, "provider": "nobody-meet", "meeting": public_meeting(meeting)}
 
 
+def _has_host_role(user: dict | None) -> bool:
+    return bool(user and user.get("role") in ("admin", "mentor"))
+
+
+def _revalidate_ws_user(token: str) -> dict | None:
+    if not token:
+        return None
+    try:
+        from services.auth_service import get_auth_store, verify_token
+
+        return verify_token(get_auth_store(), token)
+    except Exception:
+        return None
+
+
 def _can_access_meeting(user: dict | None, meeting: dict) -> bool:
     if not user:
         return False
-    if user.get("role") in ("admin", "mentor"):
-        return True
-    if meeting.get("host_user_id") and meeting.get("host_user_id") == user.get("id"):
+    if _has_host_role(user):
         return True
     from services.workspace_store import get_workspace_store
 
@@ -165,7 +179,9 @@ def cancel_meeting(
     if meeting is None:
         raise HTTPException(status_code=404, detail="Meeting not found.")
     user = _optional_user(request)
-    is_host = bool(user and meeting["host_user_id"] == user["id"])
+    is_host = bool(
+        user and user.get("role") == "mentor" and meeting["host_user_id"] == user["id"]
+    )
     is_admin = bool(user and user["role"] == "admin")
     if not is_admin and x_admin_key:
         from api.routes.sessions import _require_admin
@@ -195,32 +211,30 @@ async def meet_signaling(
         await websocket.close(code=4404)
         return
 
-    user = None
-    try:
-        from services.auth_service import get_auth_store, verify_token
-
-        token = websocket.cookies.get("nt_session", "")
-        if token:
-            user = verify_token(get_auth_store(), token)
-    except Exception:
-        user = None
+    token = websocket.cookies.get("nt_session", "")
+    user = _revalidate_ws_user(token)
     if user is None:
         await websocket.close(code=4401)
         return
     if not _can_access_meeting(user, meeting):
         await websocket.close(code=4403)
         return
-    is_host = bool(
-        meeting["host_user_id"] == user["id"] or user["role"] in ("admin", "mentor")
-    )
+    is_host = _has_host_role(user)
 
     await websocket.accept()
     room = room_manager.room(code)
     peer_id = secrets.token_hex(16)
 
+    loop = asyncio.get_running_loop()
+
     async def send(message: dict):
+        payload = json.dumps(message)
         try:
-            await websocket.send_text(json.dumps(message))
+            if asyncio.get_running_loop() is loop:
+                await websocket.send_text(payload)
+            else:
+                future = asyncio.run_coroutine_threadsafe(websocket.send_text(payload), loop)
+                await asyncio.wrap_future(future)
         except Exception:
             pass
 
@@ -244,7 +258,13 @@ async def meet_signaling(
             except json.JSONDecodeError:
                 continue
             if isinstance(message, dict):
-                await room.handle(peer_id, message)
+                fresh_user = _revalidate_ws_user(token)
+                if fresh_user is None:
+                    await send({"type": "error", "message": "Session expired or revoked."})
+                    await websocket.close(code=4401)
+                    break
+                live_is_host = _has_host_role(fresh_user)
+                await room.handle(peer_id, message, is_host_fn=lambda: live_is_host)
                 if room.ended:
                     store.set_status(code, "ended")
                     break
@@ -318,6 +338,15 @@ def _owned_poll_peer(code: str, peer_id: str, user_id: str):
     return peer
 
 
+def _sync_poll_peer_role(code: str, peer: dict, user: dict) -> None:
+    expected_role = "host" if _has_host_role(user) else "participant"
+    if peer.get("role") != expected_role:
+        peer["role"] = expected_role
+        for other in _poll_participants(code):
+            if other["peerId"] != peer.get("peerId"):
+                _deliver_poll(code, other["peerId"], {"type": "presence", "peer": _public_poll_peer(peer)})
+
+
 @router.api_route("/api/meet-signaling", methods=["GET", "POST"])
 async def meet_signaling_poll(request: Request, store: MeetStore = Depends(get_meet_store)):
     action = str(request.query_params.get("action") or "status").lower()
@@ -331,7 +360,7 @@ async def meet_signaling_poll(request: Request, store: MeetStore = Depends(get_m
         if err:
             return err
         user, meeting = access
-        role = "host" if meeting.get("host_user_id") == user["id"] or user.get("role") in ("admin", "mentor") else "participant"
+        role = "host" if _has_host_role(user) else "participant"
         peer_id = uuid.uuid4().hex
         peer = {
             "peerId": peer_id,
@@ -360,16 +389,19 @@ async def meet_signaling_poll(request: Request, store: MeetStore = Depends(get_m
         }
 
     if action == "host-control" and request.method == "POST":
-        access, err = _require_poll_access(request, code, store)
-        if err:
-            return err
-        user, _meeting = access
+        user = _optional_user(request)
+        if not user:
+            return _meet_fail(401, "unauthorized", "Please sign in to continue.")
+        meeting = store.get_by_code(code)
+        if meeting is None or meeting.get("status") in ("cancelled", "ended"):
+            return _meet_fail(404, "not_found", "Meeting not found or already ended.")
         peer_id = str(body.get("peerId") or "")
         with _POLL_LOCK:
             peer = _owned_poll_peer(code, peer_id, user["id"])
             if not peer:
                 return _meet_fail(403, "forbidden", "That meeting peer does not belong to you.")
-            if peer.get("role") != "host":
+            _sync_poll_peer_role(code, peer, user)
+            if not _has_host_role(user):
                 return _meet_fail(403, "forbidden", "Only the host can do that.")
             control = str(body.get("control") or "")
             target = str(body.get("targetPeerId") or body.get("to") or "")
@@ -386,6 +418,11 @@ async def meet_signaling_poll(request: Request, store: MeetStore = Depends(get_m
             elif control in ("mute-request", "remove"):
                 if not target or target == peer_id:
                     return _meet_fail(422, "invalid_target", "Choose another participant.")
+                target_peer = (_POLL_PEERS.get(code) or {}).get(target)
+                if not target_peer:
+                    return _meet_fail(404, "not_found", "Participant not found.")
+                if control == "remove" and target_peer.get("role") == "host":
+                    return _meet_fail(403, "forbidden", "Cannot remove another host.")
                 _deliver_poll(code, target, {
                     "type": "removed" if control == "remove" else "mute-request",
                     "from": peer_id,
@@ -413,6 +450,7 @@ async def meet_signaling_poll(request: Request, store: MeetStore = Depends(get_m
             if not peer:
                 return _meet_fail(403, "forbidden", "That meeting peer does not belong to you.")
             if action == "poll":
+                _sync_poll_peer_role(code, peer, user)
                 peer["ts"] = time.time()
                 messages = _POLL_MAIL.pop((code, peer_id), [])
                 return {"ok": True, "messages": messages, "participants": _poll_participants(code)}
@@ -435,6 +473,7 @@ async def meet_signaling_poll(request: Request, store: MeetStore = Depends(get_m
                 for other in _poll_participants(code):
                     _deliver_poll(code, other["peerId"], {"type": "peer-left", "peerId": peer_id})
                 return {"ok": True}
+            _sync_poll_peer_role(code, peer, user)
             peer.update({
                 "mic": bool(body.get("mic")),
                 "cam": bool(body.get("cam")),
