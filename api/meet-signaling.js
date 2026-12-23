@@ -23,8 +23,8 @@
 //   host-control    POST         {code, peerId, control, to} host only
 //   ice-config      GET          STUN + TURN from env
 
-import { randomUUID } from "node:crypto";
-import { currentUser, kv as workspaceKv, readJson } from "./_workspace.js";
+import { randomInt, randomUUID } from "node:crypto";
+import { bodyErrorResponse, currentUser, kv as workspaceKv, readBody, readJson } from "./_workspace.js";
 
 export const config = { api: { bodyParser: false } };
 
@@ -50,41 +50,16 @@ async function kv(command) {
   return data.result;
 }
 
-function authPayload(req) {
-  const secret = process.env.AUTH_SECRET?.trim();
-  if (!secret) return null;
-  const auth = String(req.headers?.authorization || "");
-  let token = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
-  if (!token) {
-    const match = String(req.headers?.cookie || "").match(/(?:^|;\s*)nt_session=([^;]+)/);
-    token = match ? decodeURIComponent(match[1]) : "";
-  }
-  try {
-    const [version, body, signature] = token.split(".");
-    if (version !== "v1" || !body || !signature) return null;
-    const expected = createHmac("sha256", secret).update(`v1.${body}`).digest("base64url");
-    if (expected.length !== signature.length
-      || !timingSafeEqual(Buffer.from(expected), Buffer.from(signature))) return null;
-    const payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
-    return payload.exp > Math.floor(Date.now() / 1000) ? payload : null;
-  } catch {
-    return null;
-  }
-}
-
-async function readBody(req) {
-  if (req.body && typeof req.body === "object") return req.body;
-  const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
-  const raw = Buffer.concat(chunks).toString("utf8");
-  return raw ? JSON.parse(raw) : {};
-}
-
 function meetingCode() {
   const letters = "abcdefghijklmnopqrstuvwxyz";
   const part = (n) => Array.from({ length: n },
-    () => letters[Math.floor(Math.random() * letters.length)]).join("");
+    () => letters[randomInt(letters.length)]).join("");
   return `${part(3)}-${part(4)}-${part(3)}`;
+}
+
+async function refreshMeetingTtl(code) {
+  await kv(["EXPIRE", presenceKey(code), 3600]);
+  await kv(["EXPIRE", meetKey(code), 3600]);
 }
 
 const meetKey = (code) => `nt:meet:${code}`;
@@ -340,6 +315,7 @@ export default async function handler(req, res) {
         mic: Boolean(body.mic), cam: Boolean(body.cam),
         hand: Boolean(body.hand), sharing: Boolean(body.sharing), ts: Date.now() };
       await kv(["HSET", presenceKey(code), peer.peerId, JSON.stringify(peer)]);
+      await refreshMeetingTtl(code);
       for (const other of await participants(code)) {
         if (other.peerId !== peer.peerId) {
           await deliver(code, other.peerId, { type: "presence", peer: publicPeer(peer) });
@@ -429,6 +405,7 @@ export default async function handler(req, res) {
       if (!owned) return;
       const peer = { ...owned.peer, ts: Date.now() };
       await kv(["HSET", presenceKey(code), owned.peer.peerId, JSON.stringify(peer)]);
+      await refreshMeetingTtl(code);
       const messages = [];
       for (let i = 0; i < 20; i += 1) {
         const item = await kv(["RPOP", mailboxKey(code, peerId)]);
@@ -442,6 +419,7 @@ export default async function handler(req, res) {
 
     return fail(res, 405, "method_not_allowed", "Method/action not supported.");
   } catch (err) {
+    if (bodyErrorResponse(res, err)) return;
     return res.status(502).json({
       ok: false, error: "meet_request_failed",
       message: "Nobody Meet signaling could not reach its store. Please try again.",

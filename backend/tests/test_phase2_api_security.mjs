@@ -32,6 +32,8 @@ process.env.AUTH_SECRET = "auth-secret-value";
 process.env.KV_REST_API_URL = "https://kv.example";
 process.env.KV_REST_API_TOKEN = "redis-secret-token";
 process.env.ADMIN_API_KEY = "correct-admin-key";
+process.env.ADMIN_EMAILS = "boss@example.com";
+process.env.MENTOR_EMAILS = "mentor@example.com";
 process.env.MEET_CREATE_RATE_LIMIT = "2";
 process.env.APP_ENV = "development";
 store.set("nt:ws:seeded", "yes");

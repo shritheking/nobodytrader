@@ -15,6 +15,7 @@ import {
   meetingCode,
   notConfigured,
   randomUUID,
+  bodyErrorResponse,
   readBody,
   readJson,
   writeJson,
@@ -281,17 +282,14 @@ export default async function handler(req, res) {
       });
     }
 
-    if (!kvConfigured()) {
-      if (req.method === "GET") {
-        return res.status(200).json({
-          ok: true,
-          persistent: false,
-          sessions: SESSIONS_SEED.map((s) => publicSession({ ...s, meetCode: null }, 0)),
-          market: marketSessionsNow(),
-          message: "KV is not configured; returning seed sessions only.",
-        });
-      }
-      return notConfigured(res);
+    if (!kvConfigured() && req.method === "GET") {
+      return res.status(200).json({
+        ok: true,
+        persistent: false,
+        sessions: SESSIONS_SEED.map((s) => publicSession({ ...s, meetCode: null }, 0)),
+        market: marketSessionsNow(),
+        message: "KV is not configured; returning seed sessions only.",
+      });
     }
 
     if (req.method === "GET") {
@@ -322,7 +320,7 @@ export default async function handler(req, res) {
         durationMinutes: Number(body.durationMinutes || 90),
         description: String(body.description || "").slice(0, 2000),
         requiredTier: body.requiredTier || "Free",
-        seatLimit: seatLimitOf(body),
+        seatLimit: Math.max(1, Math.min(500, seatLimitOf(body))),
         meetCode: meetingCode(),
         createdAt: new Date().toISOString(),
       };
@@ -339,6 +337,7 @@ export default async function handler(req, res) {
     }
     return fail(res, 405, "method_not_allowed", "Method not supported.");
   } catch (err) {
+    if (bodyErrorResponse(res, err)) return;
     if (err?.code === "rate_limited") {
       return fail(res, 429, "rate_limited", "Too many admin key attempts. Please wait and try again.");
     }

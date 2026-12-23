@@ -13,6 +13,7 @@
 
 import { createHmac, pbkdf2Sync, randomBytes, timingSafeEqual, randomUUID, createHash } from "node:crypto";
 import bcrypt from "bcryptjs";
+import { bodyErrorResponse, readBody, roleForEmail } from "./_workspace.js";
 
 export const config = { api: { bodyParser: false } };
 
@@ -138,16 +139,6 @@ function parseToken(token) {
   }
 }
 
-function roleForEmail(email) {
-  const normalized = email.toLowerCase();
-  const admins = (process.env.ADMIN_EMAILS || "")
-    .split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
-  if (admins.includes(normalized)) return "admin";
-  const mentors = (process.env.MENTOR_EMAILS || "")
-    .split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
-  return mentors.includes(normalized) ? "mentor" : "member";
-}
-
 function publicUser(user) {
   const initials = user.name.split(/\s+/).slice(0, 2).map((p) => p[0]).join("").toUpperCase() || "NT";
   return {
@@ -157,14 +148,6 @@ function publicUser(user) {
     avatarInitials: initials, bio: "", specialty: "", country: "India",
     preferredLanguage: "English", experience: "",
   };
-}
-
-async function readBody(req) {
-  if (req.body && typeof req.body === "object") return req.body;
-  const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
-  const raw = Buffer.concat(chunks).toString("utf8");
-  return raw ? JSON.parse(raw) : {};
 }
 
 function tokenFromRequest(req) {
@@ -177,10 +160,15 @@ function tokenFromRequest(req) {
 
 async function rateLimit(req, action, email) {
   const ip = String(req.headers?.["x-forwarded-for"] || "unknown").split(",")[0].trim();
+  const limit = Number(process.env.AUTH_RATE_LIMIT || 20);
   const key = `nt:rl:${action}:${ip}:${email}`;
   const count = await kv(["INCR", key]);
   if (count === 1) await kv(["EXPIRE", key, 900]);
-  return count <= Number(process.env.AUTH_RATE_LIMIT || 20);
+  const ipKey = `nt:rl:${action}:ip:${ip}`;
+  const ipCount = await kv(["INCR", ipKey]);
+  if (ipCount === 1) await kv(["EXPIRE", ipKey, 900]);
+  const ipLimit = Number(process.env.AUTH_IP_RATE_LIMIT || Math.max(limit * 3, 60));
+  return count <= limit && ipCount <= ipLimit;
 }
 
 async function issueSession(res, user, status = 200) {
@@ -347,15 +335,19 @@ export default async function handler(req, res) {
       const next = String(body.new_password || "");
       if (!(await rateLimit(req, "reset-confirm", email))) return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
       if (next.length < 8 || next.length > 72) return fail(res, 422, "weak_password", "Password must be 8 to 72 characters.");
-      const resetRaw = await kv(["GET", `nt:reset:${email}`]);
       const userRaw = await kv(["GET", `nt:user:${email}`]);
-      const reset = resetRaw ? JSON.parse(resetRaw) : null;
       const user = userRaw ? JSON.parse(userRaw) : null;
-      if (!reset || !user || reset.exp <= Math.floor(Date.now() / 1000)
-        || !resetHashesMatch(reset.tokenHash, hashResetToken(token))) {
+      const resetRaw = await kv([
+        "EVAL",
+        "local raw = redis.call('GET', KEYS[1]); if not raw then return false end; local ok, data = pcall(cjson.decode, raw); if (not ok) or data.tokenHash ~= ARGV[1] or tonumber(data.exp) <= tonumber(ARGV[2]) then return false end; redis.call('DEL', KEYS[1]); return raw;",
+        "1",
+        `nt:reset:${email}`,
+        hashResetToken(token),
+        String(Math.floor(Date.now() / 1000)),
+      ]);
+      if (!resetRaw || !user) {
         return fail(res, 400, "invalid_reset", "This reset link is invalid or has expired.");
       }
-      await kv(["DEL", `nt:reset:${email}`]);
       user.passwordHash = hashPassword(next);
       user.tokenVersion = Number(user.tokenVersion || 1) + 1;
       await kv(["SET", `nt:user:${email}`, JSON.stringify(user)]);
@@ -364,6 +356,7 @@ export default async function handler(req, res) {
 
     return fail(res, 405, "method_not_allowed", "Method/action not supported.");
   } catch (err) {
+    if (bodyErrorResponse(res, err)) return;
     return res.status(502).json({
       ok: false, error: "auth_request_failed",
       message: "Auth backend could not complete this request. Please try again.",

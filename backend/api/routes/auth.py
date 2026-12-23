@@ -1,8 +1,8 @@
 """Login/signup backend routes: /api/auth/*
 
-Session is delivered as an httpOnly cookie (preferred) and also returned as
-a bearer token in the JSON body for non-browser clients. The web frontend
-uses the cookie (credentials: 'include') and does not store the token.
+Session is delivered only as an httpOnly cookie. Signup and login JSON
+responses do not include the session token. The web frontend uses the
+cookie (credentials: 'include').
 """
 
 from __future__ import annotations

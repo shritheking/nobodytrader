@@ -1,7 +1,17 @@
 // Shared KV helpers for charts + sessions serverless routes.
 // Files starting with _ are not exposed as Vercel routes.
 
-import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHmac, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
+
+export const MAX_BODY_BYTES = 64 * 1024;
+
+export class BodyError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
 
 export const WATCHLIST_SEED = [
   { symbol: "NIFTY 50", fyersSymbol: "NSE:NIFTY50-INDEX", tvTicker: "NSE:NIFTY", name: "NSE NIFTY 50 Index", market: "Indices", basePrice: 24310.0, precision: 2, spread: "NSE Index", pipSize: 1.0, session: "NSE 09:15–15:30 IST" },
@@ -94,11 +104,35 @@ export async function kv(command) {
 }
 
 export async function readBody(req) {
-  if (req.body && typeof req.body === "object") return req.body;
+  if (req.body && typeof req.body === "object" && !Buffer.isBuffer(req.body)) {
+    const encoded = JSON.stringify(req.body);
+    if (Buffer.byteLength(encoded) > MAX_BODY_BYTES) {
+      throw new BodyError(413, "payload_too_large", "Request body is too large.");
+    }
+    return req.body;
+  }
   const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) {
+      throw new BodyError(413, "payload_too_large", "Request body is too large.");
+    }
+    chunks.push(chunk);
+  }
   const raw = Buffer.concat(chunks).toString("utf8");
-  return raw ? JSON.parse(raw) : {};
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new BodyError(400, "invalid_json", "Request body must be valid JSON.");
+  }
+}
+
+export function bodyErrorResponse(res, err) {
+  if (!err || (err.status !== 400 && err.status !== 413)) return false;
+  res.status(err.status).json({ ok: false, error: err.code, message: err.message });
+  return true;
 }
 
 export function cors(res) {
@@ -109,8 +143,18 @@ export function cors(res) {
 
 function meetingCode() {
   const letters = "abcdefghijklmnopqrstuvwxyz";
-  const part = (n) => Array.from({ length: n }, () => letters[Math.floor(Math.random() * letters.length)]).join("");
+  const part = (n) => Array.from({ length: n }, () => letters[randomInt(letters.length)]).join("");
   return `${part(3)}-${part(4)}-${part(3)}`;
+}
+
+export function roleForEmail(email) {
+  const normalized = String(email || "").toLowerCase();
+  const admins = (process.env.ADMIN_EMAILS || "")
+    .split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+  if (admins.includes(normalized)) return "admin";
+  const mentors = (process.env.MENTOR_EMAILS || "")
+    .split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+  return mentors.includes(normalized) ? "mentor" : "member";
 }
 
 async function ensureMeet(session) {
@@ -206,6 +250,11 @@ export async function currentUser(req) {
   if (!userRaw) return null;
   const user = JSON.parse(userRaw);
   if (user.status === "suspended" || payload.tv !== user.tokenVersion) return null;
+  const wanted = roleForEmail(user.email);
+  if (user.role !== wanted) {
+    user.role = wanted;
+    await kv(["SET", `nt:user:${user.email}`, JSON.stringify(user)]);
+  }
   return user;
 }
 
@@ -273,7 +322,8 @@ export async function isAdmin(req) {
 export function seatLimitOf(session) {
   const fallback = Math.max(1, Number(process.env.SESSION_SEAT_LIMIT || 20) || 20);
   const limit = Number(session?.seatLimit || fallback);
-  return Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : fallback;
+  if (!Number.isFinite(limit) || limit <= 0) return Math.max(1, Math.min(500, fallback));
+  return Math.max(1, Math.min(500, Math.floor(limit)));
 }
 
 export function notConfigured(res) {

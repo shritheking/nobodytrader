@@ -57,6 +57,7 @@ globalThis.fetch = async (url, options = {}) => {
 process.env.AUTH_SECRET = "auth-secret-value";
 process.env.KV_REST_API_URL = "https://kv.example";
 process.env.KV_REST_API_TOKEN = "redis-secret-token";
+process.env.MENTOR_EMAILS = "mentor@example.com";
 
 const sessions = [
   { id: "ses-mon", day: "Mon", title: "London Open Breakdown", timeLabel: "07:30 UTC", instructor: "Mr Nobody", status: "UPCOMING", seatLimit: 20, meetCode: "abc-defg-hij" },

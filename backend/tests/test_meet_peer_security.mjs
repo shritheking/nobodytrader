@@ -52,6 +52,7 @@ globalThis.fetch = async (url, options = {}) => {
 process.env.AUTH_SECRET = "auth-secret-value";
 process.env.KV_REST_API_URL = "https://kv.example";
 process.env.KV_REST_API_TOKEN = "redis-secret-token";
+process.env.MENTOR_EMAILS = "mentor@example.com";
 
 const code = "abc-defg-hij";
 store.set("nt:meet:" + code, JSON.stringify({
