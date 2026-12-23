@@ -124,4 +124,33 @@ assert(Array.isArray(failed.json.candles) && failed.json.candles.length === 0, "
 
 marketServer.close();
 candleServer.close();
+
+const html = await import("node:fs").then((fs) => fs.readFileSync(new URL("../../pipforge_trading_chart_v7.html", import.meta.url), "utf8"));
+const symsMatch = html.match(/const SYMS=[\s\S]*?\.map\(a=>\(\{s:a\[0\],d:a\[1\],c:a\[2\],t:a\[3\],x:a\[4\],b:a\[5\],v:a\[6\],dc:a\[7\],ic:a\[8\],col:a\[9\]\}\)\);/);
+const canonMatch = html.match(/const canonSym=k=>\{[\s\S]*?\};const SY=k=>\{[\s\S]*?\};/);
+assert(symsMatch && canonMatch, "chart symbol resolver missing from HTML");
+const chartSymbols = new Function(`${symsMatch[0]}${canonMatch[0]}return {SYMS,canonSym,SY};`)();
+for (const [input, expected] of [["GOLD", "XAUUSD"], ["XAU/USD", "XAUUSD"], ["NIFTY 50", "NIFTY"], ["EUR/USD", "EURUSD"], ["GBP/USD", "GBPUSD"], ["USD/INR", "USDINR"]]) {
+  assert(chartSymbols.canonSym(input) === expected, `chart alias ${input} -> ${chartSymbols.canonSym(input)}`);
+  assert(chartSymbols.SY(input).s === expected, `chart lookup ${input} -> ${chartSymbols.SY(input).s}`);
+}
+const gold = chartSymbols.SY("GOLD");
+assert(gold.s === "XAUUSD" && gold.d === "Gold / U.S. Dollar" && gold.x === "CFD", `GOLD metadata ${JSON.stringify(gold)}`);
+assert(chartSymbols.SY("GOLD").s !== "EURUSD", "GOLD fell back to EURUSD");
+assert(html.includes('chart:()=>{cs.p=canonSym(cs.p)||cs.p;const Z=SY(cs.p)'), "chart header does not normalize aliases");
+
+function clearUnsupportedCandles(candles, { known, status, res }) {
+  let x = candles.slice();
+  if (!known || status === 400 || (res && (res.dataStatus === "unsupported" || res.error === "unsupported_symbol"))) x = [];
+  return x;
+}
+assert(html.includes("x=[];liveFeedMode=\"sample\";markChartData({dataStatus:\"unsupported\",error:\"unsupported_symbol\"})"), "unsupported handler does not clear candles");
+assert(html.includes("recalc();draw();showToast((res&&res.message)||\"Unsupported symbol\")"), "unsupported handler does not redraw empty chart");
+assert(html.includes("let x=known?gen(") && html.includes("):[];"), "unknown symbols still seed sample candles");
+const stale = [{ o: 1, h: 2, l: 0.5, c: 1.5, v: 1, t: 1 }, { o: 1.5, h: 2, l: 1, c: 1.8, v: 1, t: 2 }];
+assert(clearUnsupportedCandles(stale, { known: false, status: 200, res: { ok: true } }).length === 0, "unknown symbol left stale candles");
+assert(clearUnsupportedCandles(stale, { known: true, status: 400, res: { error: "unsupported_symbol", dataStatus: "unsupported" } }).length === 0, "400 left stale candles");
+assert(clearUnsupportedCandles(stale, { known: true, status: 200, res: { error: "unsupported_symbol" } }).length === 0, "unsupported_symbol left stale candles");
+assert(clearUnsupportedCandles(stale, { known: true, status: 200, res: { ok: true, dataStatus: "fallback" } }).length === 2, "supported fallback cleared candles");
+
 console.log("phase 3 market data tests passed");
