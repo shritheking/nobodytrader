@@ -11,8 +11,12 @@ from __future__ import annotations
 import hmac
 import json
 import secrets
+import threading
+import time
+import uuid
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from config.settings import settings
@@ -252,3 +256,150 @@ async def meet_signaling(
             await websocket.close()
         except Exception:
             pass
+
+
+# Polling signaling for the live HTML classroom. Vercel uses the same
+# /api/meet-signaling contract; the local FastAPI host serves it here.
+_POLL_LOCK = threading.Lock()
+_POLL_PEERS: dict[str, dict[str, dict]] = {}
+_POLL_MAIL: dict[tuple[str, str], list[dict]] = {}
+_POLL_TTL = 20.0
+
+
+def _meet_fail(status: int, error: str, message: str) -> JSONResponse:
+    return JSONResponse(status_code=status, content={"ok": False, "error": error, "message": message})
+
+
+def _public_poll_peer(peer: dict) -> dict:
+    return {k: peer[k] for k in ("peerId", "name", "role", "mic", "cam", "hand", "sharing") if k in peer}
+
+
+def _poll_participants(code: str) -> list[dict]:
+    now = time.time()
+    room = _POLL_PEERS.get(code) or {}
+    live = []
+    for peer_id, peer in list(room.items()):
+        if now - float(peer.get("ts") or 0) > _POLL_TTL:
+            room.pop(peer_id, None)
+            continue
+        live.append(_public_poll_peer(peer))
+    return live
+
+
+def _deliver_poll(code: str, peer_id: str, message: dict) -> None:
+    _POLL_MAIL.setdefault((code, peer_id), []).append(message)
+
+
+async def _meet_body(request: Request) -> dict:
+    try:
+        data = await request.json()
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _require_poll_access(request: Request, code: str, store: MeetStore):
+    user = _optional_user(request)
+    if not user:
+        return None, _meet_fail(401, "unauthorized", "Please sign in to continue.")
+    meeting = store.get_by_code(code)
+    if meeting is None or meeting.get("status") in ("cancelled", "ended"):
+        return None, _meet_fail(404, "not_found", "Meeting not found or already ended.")
+    if not _can_access_meeting(user, meeting):
+        return None, _meet_fail(403, "forbidden", "Reservation or mentor/admin access required.")
+    return (user, meeting), None
+
+
+def _owned_poll_peer(code: str, peer_id: str, user_id: str):
+    peer = (_POLL_PEERS.get(code) or {}).get(peer_id)
+    if not peer or peer.get("userId") != user_id:
+        return None
+    return peer
+
+
+@router.api_route("/api/meet-signaling", methods=["GET", "POST"])
+async def meet_signaling_poll(request: Request, store: MeetStore = Depends(get_meet_store)):
+    action = str(request.query_params.get("action") or "status").lower()
+    if action == "status":
+        return {"ok": True, "provider": "nobody-meet", "mode": "polling", "configured": True}
+    body = await _meet_body(request) if request.method == "POST" else {}
+    code = str(body.get("code") or request.query_params.get("code") or "").lower()
+
+    if action == "join" and request.method == "POST":
+        access, err = _require_poll_access(request, code, store)
+        if err:
+            return err
+        user, meeting = access
+        role = "host" if meeting.get("host_user_id") == user["id"] or user.get("role") in ("admin", "mentor") else "participant"
+        peer_id = uuid.uuid4().hex
+        peer = {
+            "peerId": peer_id,
+            "userId": user["id"],
+            "name": str(user.get("name") or "Trader")[:60],
+            "role": role,
+            "mic": False,
+            "cam": False,
+            "hand": False,
+            "sharing": False,
+            "ts": time.time(),
+        }
+        with _POLL_LOCK:
+            existing = _poll_participants(code)
+            _POLL_PEERS.setdefault(code, {})[peer_id] = peer
+            for other in existing:
+                _deliver_poll(code, other["peerId"], {"type": "peer-joined", "peer": _public_poll_peer(peer)})
+        return {
+            "ok": True,
+            "type": "welcome",
+            "code": code,
+            "peerId": peer_id,
+            "role": role,
+            "participants": existing,
+            "meeting": public_meeting(meeting),
+        }
+
+    if action in ("poll", "chat", "leave", "presence") and request.method in ("GET", "POST"):
+        if action != "poll" and request.method != "POST":
+            return _meet_fail(405, "method_not_allowed", "Method/action not supported.")
+        access, err = _require_poll_access(request, code, store)
+        if err:
+            return err
+        user, _meeting = access
+        peer_id = str(body.get("peerId") or request.query_params.get("peerId") or "")
+        with _POLL_LOCK:
+            peer = _owned_poll_peer(code, peer_id, user["id"])
+            if not peer:
+                return _meet_fail(403, "forbidden", "That meeting peer does not belong to you.")
+            if action == "poll":
+                peer["ts"] = time.time()
+                messages = _POLL_MAIL.pop((code, peer_id), [])
+                return {"ok": True, "messages": messages, "participants": _poll_participants(code)}
+            if action == "chat":
+                text = str(body.get("text") or "").strip()[:1000]
+                if not text:
+                    return _meet_fail(422, "empty_chat", "Message is empty.")
+                for other in _poll_participants(code):
+                    if other["peerId"] != peer_id:
+                        _deliver_poll(code, other["peerId"], {
+                            "type": "chat",
+                            "from": peer_id,
+                            "name": peer.get("name") or "Trader",
+                            "text": text,
+                        })
+                return {"ok": True}
+            if action == "leave":
+                (_POLL_PEERS.get(code) or {}).pop(peer_id, None)
+                _POLL_MAIL.pop((code, peer_id), None)
+                for other in _poll_participants(code):
+                    _deliver_poll(code, other["peerId"], {"type": "peer-left", "peerId": peer_id})
+                return {"ok": True}
+            peer.update({
+                "mic": bool(body.get("mic")),
+                "cam": bool(body.get("cam")),
+                "hand": bool(body.get("hand")),
+                "sharing": bool(body.get("sharing")),
+                "ts": time.time(),
+            })
+            return {"ok": True}
+
+    return _meet_fail(405, "method_not_allowed", "Method/action not supported.")

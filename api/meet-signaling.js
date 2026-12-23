@@ -421,9 +421,10 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true });
     }
 
-    if (req.method === "GET" && action === "poll") {
-      const code = String(req.query?.code || "").toLowerCase();
-      const peerId = String(req.query?.peerId || "");
+    if ((req.method === "GET" || req.method === "POST") && action === "poll") {
+      const body = req.method === "POST" ? await readBody(req) : {};
+      const code = String(body.code || req.query?.code || "").toLowerCase();
+      const peerId = String(body.peerId || req.query?.peerId || "");
       const owned = await requireOwnedPeer(req, res, code, peerId);
       if (!owned) return;
       const peer = { ...owned.peer, ts: Date.now() };
