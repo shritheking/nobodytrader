@@ -196,7 +196,7 @@ async function issueSession(res, user, status = 200) {
   const secure = String(reqProto(res)).includes("https");
   res.setHeader("Set-Cookie",
     `${COOKIE}=${encodeURIComponent(token)}; Max-Age=${TTL}; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`);
-  return res.status(status).json({ ok: true, user: publicUser(user), token, expires_at: exp });
+  return res.status(status).json({ ok: true, user: publicUser(user), expires_at: exp });
 }
 
 function reqProto(res) {
@@ -296,7 +296,9 @@ export default async function handler(req, res) {
     if (req.method === "POST" && action === "logout") {
       const payload = parseToken(tokenFromRequest(req));
       if (payload?.jti) await kv(["DEL", `nt:session:${payload.jti}`]);
-      res.setHeader("Set-Cookie", `${COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax`);
+      const secure = String(req.headers?.["x-forwarded-proto"] || "").includes("https");
+      res.setHeader("Set-Cookie",
+        `${COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`);
       return res.status(200).json({ ok: true, message: "Signed out." });
     }
 

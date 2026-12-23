@@ -123,10 +123,9 @@ class MeetStore:
         return self.get_by_code(code)
 
 
-def public_meeting(meeting: dict[str, Any]) -> dict[str, Any]:
-    return {
+def public_meeting(meeting: dict[str, Any], include_code: bool = True) -> dict[str, Any]:
+    item = {
         "id": meeting["id"],
-        "code": meeting["code"],
         "title": meeting["title"],
         "agenda": meeting.get("agenda") or "",
         "hostName": meeting.get("host_name") or "",
@@ -134,9 +133,12 @@ def public_meeting(meeting: dict[str, Any]) -> dict[str, Any]:
         "durationMinutes": meeting.get("duration") or 60,
         "timezone": meeting.get("timezone") or "Asia/Kolkata",
         "status": meeting.get("status") or "scheduled",
-        "joinPath": f"/sessions?meet={meeting['code']}",
         "provider": "nobody-meet",
     }
+    if include_code:
+        item["code"] = meeting["code"]
+        item["joinPath"] = f"/sessions?meet={meeting['code']}"
+    return item
 
 
 def ice_servers() -> list[dict[str, Any]]:

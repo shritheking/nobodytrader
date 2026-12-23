@@ -123,7 +123,6 @@ def _public_session(session: dict, store: WorkspaceStore | None = None) -> dict:
         "description": session.get("description") or "",
         "requiredTier": session.get("requiredTier") or "Free",
         "seatLimit": int(session.get("seatLimit") or settings.session_seat_limit),
-        "meetCode": session.get("meetCode"),
     }
     if store is not None:
         taken = store.active_reservation_count(session["id"])
@@ -131,6 +130,24 @@ def _public_session(session: dict, store: WorkspaceStore | None = None) -> dict:
         item["seatsLeft"] = max(0, item["seatLimit"] - taken)
     if session.get("recordingDuration"):
         item["recordingDuration"] = session["recordingDuration"]
+    return item
+
+
+def _can_see_meet_code(user: dict | None, session: dict, store: WorkspaceStore) -> bool:
+    if not user:
+        return False
+    if user.get("role") in ("admin", "mentor"):
+        return True
+    return any(
+        row.get("sessionId") == session.get("id")
+        for row in store.list_user_reservations(user["id"])
+    )
+
+
+def _session_for_user(session: dict, store: WorkspaceStore, user: dict | None) -> dict:
+    item = _public_session(session, store)
+    if _can_see_meet_code(user, session, store) and session.get("meetCode"):
+        item["meetCode"] = session["meetCode"]
     return item
 
 
@@ -185,13 +202,20 @@ def market_sessions():
 @router.get("/api/sessions/reservations")
 def my_reservations(request: Request, store: WorkspaceStore = Depends(get_workspace_store)):
     user = _require_user(request)
-    rows = [_public_reservation(row) for row in store.list_user_reservations(user["id"])]
+    rows = []
+    for row in store.list_user_reservations(user["id"]):
+        item = _public_reservation(row)
+        session = store.get_session(row.get("sessionId") or "")
+        if session and session.get("meetCode"):
+            item["meetCode"] = session["meetCode"]
+        rows.append(item)
     return {"ok": True, "reservations": rows}
 
 
 @router.get("/api/sessions")
-def list_sessions(store: WorkspaceStore = Depends(get_workspace_store)):
-    sessions = [_public_session(s, store) for s in store.list_sessions()]
+def list_sessions(request: Request, store: WorkspaceStore = Depends(get_workspace_store)):
+    user = _optional_user(request)
+    sessions = [_session_for_user(s, store, user) for s in store.list_sessions()]
     return {"ok": True, "sessions": sessions, "market": _market_sessions_now()}
 
 
@@ -208,15 +232,22 @@ def create_session(
     if payload.category not in SESSION_CATEGORIES:
         raise HTTPException(status_code=422, detail="Invalid session category.")
     session = store.add_session(payload.model_dump())
-    return {"ok": True, "session": _public_session(session, store)}
+    item = _public_session(session, store)
+    if session.get("meetCode"):
+        item["meetCode"] = session["meetCode"]
+    return {"ok": True, "session": item}
 
 
 @router.get("/api/sessions/{session_id}")
-def get_session(session_id: str, store: WorkspaceStore = Depends(get_workspace_store)):
+def get_session(
+    session_id: str,
+    request: Request,
+    store: WorkspaceStore = Depends(get_workspace_store),
+):
     session = store.get_session(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found.")
-    return {"ok": True, "session": _public_session(session, store)}
+    return {"ok": True, "session": _session_for_user(session, store, _optional_user(request))}
 
 
 @router.patch("/api/sessions/{session_id}")
@@ -234,7 +265,10 @@ def patch_session(
     session = store.update_session(session_id, updates)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found.")
-    return {"ok": True, "session": _public_session(session, store)}
+    item = _public_session(session, store)
+    if session.get("meetCode"):
+        item["meetCode"] = session["meetCode"]
+    return {"ok": True, "session": item}
 
 
 @router.post("/api/sessions/{session_id}/reserve", status_code=201)

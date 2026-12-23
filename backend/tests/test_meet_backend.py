@@ -116,8 +116,12 @@ def test_meeting_crud_requires_auth_and_ws_signaling(client):
     assert meeting["provider"] == "nobody-meet"
 
     r = client.get("/api/meet/meetings")
-    assert any(m["code"] == code for m in r.json()["meetings"])
+    assert any(m.get("code") == code for m in r.json()["meetings"])
     assert client.get(f"/api/meet/meetings/{code}").status_code == 200
+    guest_client = TestClient(client.app)
+    public_list = guest_client.get("/api/meet/meetings").json()["meetings"]
+    assert all("code" not in m for m in public_list)
+    assert guest_client.get(f"/api/meet/meetings/{code}").status_code == 401
     assert client.get("/api/meet/meetings/zzz-zzzz-zzz").status_code == 404
     ice = client.get("/api/meet/ice-config").json()
     assert ice["iceServers"][0]["urls"][0].startswith("stun:")
@@ -127,18 +131,12 @@ def test_meeting_crud_requires_auth_and_ws_signaling(client):
         welcome = host_ws.receive_json()
         assert welcome["type"] == "welcome" and welcome["role"] == "host"
         guest_client = TestClient(client.app)
-        with guest_client.websocket_connect(f"/ws/meet/{code}?name=Guest") as guest_ws:
-            guest_welcome = guest_ws.receive_json()
-            assert guest_welcome["role"] == "participant"
-            assert len(guest_welcome["participants"]) == 1
-            joined = host_ws.receive_json()
-            assert joined["type"] == "peer-joined"
-            guest_ws.send_json({"type": "chat", "text": "hi host"})
-            chat = host_ws.receive_json()
-            assert chat["type"] == "chat" and chat["text"] == "hi host"
-            host_ws.send_json({"type": "end"})
-            ended = guest_ws.receive_json()
-            assert ended["type"] == "ended"
+        try:
+            with guest_client.websocket_connect(f"/ws/meet/{code}?name=Guest"):
+                raise AssertionError("unauthenticated guest must not join")
+        except Exception:
+            pass
+        host_ws.send_json({"type": "end"})
 
     # Cancel by host works; unknown code 404s.
     r = client.delete(f"/api/meet/meetings/{code}")

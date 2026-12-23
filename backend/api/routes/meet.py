@@ -88,11 +88,32 @@ def create_meeting(
     return {"ok": True, "provider": "nobody-meet", "meeting": public_meeting(meeting)}
 
 
+def _can_access_meeting(user: dict | None, meeting: dict) -> bool:
+    if not user:
+        return False
+    if user.get("role") in ("admin", "mentor"):
+        return True
+    if meeting.get("host_user_id") and meeting.get("host_user_id") == user.get("id"):
+        return True
+    from services.workspace_store import get_workspace_store
+
+    store = get_workspace_store()
+    for session in store.list_sessions():
+        if session.get("meetCode") == meeting.get("code"):
+            return any(
+                row.get("sessionId") == session.get("id")
+                for row in store.list_user_reservations(user["id"])
+            )
+    return False
+
+
 @router.get("/api/meet/meetings")
-def list_meetings(store: MeetStore = Depends(get_meet_store)):
+def list_meetings(request: Request, store: MeetStore = Depends(get_meet_store)):
+    user = _optional_user(request)
     meetings = []
     for meeting in store.list_meetings(upcoming_only=True):
-        item = public_meeting(meeting)
+        allowed = _can_access_meeting(user, meeting)
+        item = public_meeting(meeting, include_code=allowed)
         item["participantCount"] = room_manager.participant_count(meeting["code"])
         if item["participantCount"] > 0:
             item["status"] = "live"
@@ -101,10 +122,15 @@ def list_meetings(store: MeetStore = Depends(get_meet_store)):
 
 
 @router.get("/api/meet/meetings/{code}")
-def get_meeting(code: str, store: MeetStore = Depends(get_meet_store)):
+def get_meeting(code: str, request: Request, store: MeetStore = Depends(get_meet_store)):
+    user = _optional_user(request)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Please sign in to continue.")
     meeting = store.get_by_code(code)
     if meeting is None:
         raise HTTPException(status_code=404, detail="Meeting not found. Check the code.")
+    if not _can_access_meeting(user, meeting):
+        raise HTTPException(status_code=403, detail="You do not have access to this meeting.")
     item = public_meeting(meeting)
     item["participantCount"] = room_manager.participant_count(code)
     return {"ok": True, "provider": "nobody-meet", "meeting": item}
@@ -141,21 +167,23 @@ async def meet_signaling(
         await websocket.close(code=4404)
         return
 
-    # Host if signed-in creator/admin. Cookie arrives with the WS handshake
-    # on same-origin; a bearer token may be passed as ?token= for clients
-    # that cannot set headers (short-lived session token only).
     user = None
     try:
         from services.auth_service import get_auth_store, verify_token
 
-        token = websocket.cookies.get("nt_session", "") or websocket.query_params.get("token", "")
+        token = websocket.cookies.get("nt_session", "")
         if token:
             user = verify_token(get_auth_store(), token)
     except Exception:
         user = None
+    if user is None:
+        await websocket.close(code=4401)
+        return
+    if not _can_access_meeting(user, meeting):
+        await websocket.close(code=4403)
+        return
     is_host = bool(
-        user
-        and (meeting["host_user_id"] == user["id"] or user["role"] == "admin")
+        meeting["host_user_id"] == user["id"] or user["role"] in ("admin", "mentor")
     )
 
     await websocket.accept()

@@ -70,7 +70,6 @@ function publicSession(session, seatsTaken) {
     seatLimit,
     seatsTaken: taken,
     seatsLeft: Math.max(0, seatLimit - taken),
-    meetCode: session.meetCode,
   };
   if (session.recordingDuration) item.recordingDuration = session.recordingDuration;
   return item;
@@ -110,10 +109,24 @@ async function seatsTaken(sessionId) {
   return Number(count || 0);
 }
 
-async function sessionsWithSeats(sessions) {
+async function canSeeMeetCode(user, session) {
+  if (!user || !session) return false;
+  if (user.role === "admin" || user.role === "mentor") return true;
+  if (!kvConfigured()) return false;
+  const raw = await kv(["GET", `nt:ws:rsv:${session.id}:${user.id}`]);
+  return Boolean(raw);
+}
+
+async function sessionForUser(session, seatsTaken, user) {
+  const item = publicSession(session, seatsTaken);
+  if (session.meetCode && await canSeeMeetCode(user, session)) item.meetCode = session.meetCode;
+  return item;
+}
+
+async function sessionsWithSeats(sessions, user) {
   const out = [];
   for (const session of sessions) {
-    out.push(publicSession(session, kvConfigured() ? await seatsTaken(session.id) : 0));
+    out.push(await sessionForUser(session, kvConfigured() ? await seatsTaken(session.id) : 0, user));
   }
   return out;
 }
@@ -145,12 +158,14 @@ export default async function handler(req, res) {
         if (!raw) continue;
         const row = JSON.parse(raw);
         const session = sessions.find((s) => s.id === sessionId) || {};
-        reservations.push(publicReservation({
+        const item = publicReservation({
           ...row,
           title: session.title || "",
           day: session.day || "",
           timeLabel: session.timeLabel || "",
-        }));
+        });
+        if (session.meetCode) item.meetCode = session.meetCode;
+        reservations.push(item);
       }
       return res.status(200).json({ ok: true, reservations });
     }
@@ -238,6 +253,7 @@ export default async function handler(req, res) {
       const sessions = await readJson("nt:ws:sessions", []);
       const index = sessions.findIndex((s) => s.id === id);
       if (index < 0) return fail(res, 404, "not_found", "Session not found.");
+      const viewer = await currentUser(req);
       if (req.method === "PATCH") {
         if (!(await isAdmin(req))) return fail(res, 403, "forbidden", "Administrator role required.");
         const body = await readBody(req);
@@ -255,9 +271,14 @@ export default async function handler(req, res) {
         if (body.description != null) session.description = String(body.description).slice(0, 2000);
         sessions[index] = session;
         await writeJson("nt:ws:sessions", sessions);
-        return res.status(200).json({ ok: true, session: publicSession(session, await seatsTaken(id)) });
+        const updated = publicSession(session, await seatsTaken(id));
+        if (session.meetCode) updated.meetCode = session.meetCode;
+        return res.status(200).json({ ok: true, session: updated });
       }
-      return res.status(200).json({ ok: true, session: publicSession(sessions[index], await seatsTaken(id)) });
+      return res.status(200).json({
+        ok: true,
+        session: await sessionForUser(sessions[index], await seatsTaken(id), viewer),
+      });
     }
 
     if (!kvConfigured()) {
@@ -275,10 +296,11 @@ export default async function handler(req, res) {
 
     if (req.method === "GET") {
       const sessions = await readJson("nt:ws:sessions", []);
+      const viewer = await currentUser(req);
       return res.status(200).json({
         ok: true,
         persistent: true,
-        sessions: await sessionsWithSeats(sessions),
+        sessions: await sessionsWithSeats(sessions, viewer),
         market: marketSessionsNow(),
       });
     }
@@ -311,7 +333,9 @@ export default async function handler(req, res) {
       await writeJson(`nt:ws:chat:${session.id}`, CHAT_SEED.map((m) => ({
         id: `${session.id}-${m.id}`, user: m.user, text: m.text, createdAt: new Date().toISOString(),
       })));
-      return res.status(201).json({ ok: true, session: publicSession(session, 0) });
+      const created = publicSession(session, 0);
+      created.meetCode = session.meetCode;
+      return res.status(201).json({ ok: true, session: created });
     }
     return fail(res, 405, "method_not_allowed", "Method not supported.");
   } catch (err) {

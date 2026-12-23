@@ -82,7 +82,6 @@ def _session_response(request: Request, store: AuthStore, user, status=200):
         content={
             "ok": True,
             "user": public_user(user),
-            "token": token,
             "expires_at": expires_at,
         },
     )
@@ -200,7 +199,18 @@ def logout(request: Request, store: AuthStore = Depends(get_auth_store)):
         except Exception:
             pass
     response = JSONResponse(content={"ok": True, "message": "Signed out."})
-    response.delete_cookie(COOKIE_NAME, path="/")
+    secure = request.url.scheme == "https" or (
+        request.headers.get("x-forwarded-proto", "").split(",")[0].strip() == "https"
+    )
+    response.set_cookie(
+        COOKIE_NAME,
+        "",
+        max_age=0,
+        httponly=True,
+        secure=secure,
+        samesite="lax",
+        path="/",
+    )
     return response
 
 
