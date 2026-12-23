@@ -1,5 +1,6 @@
 import json
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 from integrations.fyers.websocket import fyers_ws_manager
 from services.charts_service import market_candles_for_chart, market_quotes_for_chart
 from services.market_data_service import (
@@ -28,7 +29,10 @@ def market_candles(
     timeframe: str = Query("15m"),
     days: int = Query(30, ge=1, le=365),
 ):
-    return market_candles_for_chart(symbol=symbol, timeframe=timeframe, days=days)
+    payload = market_candles_for_chart(symbol=symbol, timeframe=timeframe, days=days)
+    if payload.get("error") == "unsupported_symbol":
+        return JSONResponse(status_code=400, content=payload)
+    return payload
 
 
 @router.get("/api/market/depth")

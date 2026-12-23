@@ -220,8 +220,28 @@ def market_candles_for_chart(symbol: str, timeframe: str = "1h", days: int = 30)
     FYERS is used when connected; otherwise delayed public candles are returned.
     If both fail, ``ok`` is false so the chart keeps its local sample series.
     """
-    payload = charts_candles(symbol=symbol, timeframe=timeframe, days=days)
+    from services.live_chart_service import YF_SYM, normalize_symbol
+
+    canonical = normalize_symbol(symbol)
+    if canonical not in YF_SYM:
+        return {
+            "ok": False,
+            "error": "unsupported_symbol",
+            "message": f"Unsupported symbol: {symbol}",
+            "symbol": symbol,
+            "supportedSymbols": sorted(YF_SYM),
+            "live": False,
+            "fallback": False,
+            "sample": False,
+            "dataStatus": "unsupported",
+            "candles": [],
+        }
+    payload = charts_candles(symbol=canonical, timeframe=timeframe, days=days)
     payload["provider"] = payload.get("source")
+    payload["fallback"] = not bool(payload.get("live"))
+    payload["dataStatus"] = "live" if payload.get("live") else "fallback"
+    if payload.get("sample"):
+        payload["dataStatus"] = "fallback"
     return payload
 
 
@@ -271,8 +291,10 @@ def market_quotes_for_chart(symbols: list[str]) -> dict[str, Any]:
             "ok": True,
             "source": quotes_res.get("source") or "tradingview",
             "live": False,
+            "fallback": True,
             "delayed": True,
             "sample": False,
+            "dataStatus": "fallback",
             "note": DELAYED_NOTE,
             "quotes": rows,
         }
@@ -280,8 +302,10 @@ def market_quotes_for_chart(symbols: list[str]) -> dict[str, Any]:
         "ok": False,
         "source": "sample",
         "live": False,
+        "fallback": True,
         "delayed": False,
         "sample": True,
+        "dataStatus": "fallback",
         "note": SAMPLE_NOTE,
         "quotes": [],
         "error": quotes_res.get("error") or "Live quotes unavailable",

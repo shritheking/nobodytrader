@@ -4,6 +4,7 @@
 // /api/market/quotes here.
 
 import tvCandles from "./tv-candles.js";
+import { isSupportedSymbol, normalizeSymbol, statusFields, unsupportedPayload } from "./_symbols.js";
 
 const TF_MAP = {
   "1m": "M1", "3m": "M3", "5m": "M5", "15m": "M15", "30m": "M30", "45m": "M45",
@@ -28,7 +29,11 @@ function kindOf(req) {
 }
 
 async function candles(req, res) {
-  const symbol = String(req.query?.symbol || "");
+  const requested = String(req.query?.symbol || "");
+  if (!isSupportedSymbol(requested)) {
+    return res.status(400).json(unsupportedPayload(requested));
+  }
+  const symbol = normalizeSymbol(requested);
   const timeframe = String(req.query?.timeframe || "1h");
   const fakeRes = {
     statusCode: 200,
@@ -42,10 +47,13 @@ async function candles(req, res) {
   if (payload.ok && raw.length) {
     return res.status(200).json({
       ok: true,
-      source: payload.source || "yahoo-finance",
-      live: false,
-      delayed: true,
-      sample: false,
+      ...statusFields({
+        live: payload.source === "fyers",
+        fallback: payload.source !== "fyers",
+        sample: false,
+        source: payload.source || "yahoo-finance",
+      }),
+      delayed: payload.source !== "fyers",
       symbol,
       timeframe,
       candles: raw.map((c) => ({
@@ -58,12 +66,13 @@ async function candles(req, res) {
       })),
     });
   }
+  if (fakeRes.statusCode === 400 || payload.error === "unsupported_symbol") {
+    return res.status(400).json(unsupportedPayload(requested));
+  }
   return res.status(200).json({
     ok: false,
-    source: "sample",
-    live: false,
+    ...statusFields({ live: false, fallback: true, sample: true, source: "sample" }),
     delayed: false,
-    sample: true,
     symbol,
     timeframe,
     error: payload.error || "Live candles unavailable",
@@ -73,17 +82,22 @@ async function candles(req, res) {
 
 async function quotes(req, res) {
   const symbols = String(req.query?.symbols || "").split(",").map((s) => s.trim()).filter(Boolean);
+  const unsupported = symbols.find((symbol) => !isSupportedSymbol(symbol));
+  if (!symbols.length || unsupported) {
+    return res.status(400).json(unsupportedPayload(unsupported || ""));
+  }
   const tickers = [];
   const symbolForTicker = {};
-  for (const symbol of symbols) {
-    const ticker = UI_TO_TV[symbol] || UI_TO_TV[symbol.replace(/\s+/g, "")];
+  for (const requested of symbols) {
+    const symbol = normalizeSymbol(requested);
+    const ticker = UI_TO_TV[symbol];
     if (ticker) {
       tickers.push(ticker);
-      symbolForTicker[ticker] = symbol;
+      symbolForTicker[ticker] = requested;
     }
   }
   if (!tickers.length) {
-    return res.status(200).json({ ok: false, source: "sample", sample: true, quotes: [] });
+    return res.status(400).json(unsupportedPayload(symbols[0] || ""));
   }
   try {
     const r = await fetch("https://scanner.tradingview.com/global/scan", {
@@ -106,11 +120,16 @@ async function quotes(req, res) {
     }
     if (!rows.length) throw new Error("empty quotes");
     return res.status(200).json({
-      ok: true, source: "tradingview", live: false, delayed: true, sample: false, quotes: rows,
+      ok: true,
+      ...statusFields({ live: false, fallback: true, sample: false, source: "tradingview" }),
+      delayed: true,
+      quotes: rows,
     });
   } catch (err) {
     return res.status(200).json({
-      ok: false, source: "sample", live: false, delayed: false, sample: true,
+      ok: false,
+      ...statusFields({ live: false, fallback: true, sample: true, source: "sample" }),
+      delayed: false,
       error: String(err?.message || err), quotes: [],
     });
   }

@@ -110,4 +110,13 @@ def tv_quotes(tickers: str = ""):
 
 @app.get("/api/tv-candles")
 def tv_candles(symbol: str = "NIFTY", tf: str = "H1"):
-    return get_tv_candles(symbol=symbol, tf=tf)
+    payload = get_tv_candles(symbol=symbol, tf=tf)
+    if payload.get("error") == "unsupported_symbol":
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse(status_code=400, content=payload)
+    payload.setdefault("live", False)
+    payload.setdefault("fallback", True)
+    payload.setdefault("sample", not payload.get("ok"))
+    payload.setdefault("dataStatus", "fallback")
+    return payload

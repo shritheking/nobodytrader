@@ -77,7 +77,7 @@ def test_symbol_mapping_aliases():
     assert normalize_symbol("EUR/USD") == "EURUSD"
     assert normalize_symbol("xau/usd") == "XAUUSD"
     assert normalize_symbol("USD/INR") == "USDINR"
-    assert normalize_symbol("GOLD") == "GOLD"
+    assert normalize_symbol("GOLD") == "XAUUSD"
 
 
 def _yahoo_payload(base, count=9):

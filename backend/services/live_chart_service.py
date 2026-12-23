@@ -59,6 +59,7 @@ YF_SYM: dict[str, str] = {
 
 _SYMBOL_ALIASES = {
     "NIFTY50": "NIFTY",
+    "GOLD": "XAUUSD",
     "NIFTYBANK": "BANKNIFTY",
     "CNXFINANCE": "FINNIFTY",
     "GOLDUSD": "XAUUSD",
@@ -289,8 +290,21 @@ def get_tv_candles(
     }
     yf_sym = YF_SYM.get(sym)
     if not yf_sym:
-        return {"ok": False, "error": f"Unknown symbol: {symbol}", "candles": [],
-                "stale": False, "fetched_at": _iso(now), **base_meta}
+        return {
+            "ok": False,
+            "error": "unsupported_symbol",
+            "message": f"Unsupported symbol: {symbol}",
+            "symbol": symbol,
+            "supportedSymbols": sorted(YF_SYM),
+            "live": False,
+            "fallback": False,
+            "sample": False,
+            "dataStatus": "unsupported",
+            "candles": [],
+            "stale": False,
+            "fetched_at": _iso(now),
+            **base_meta,
+        }
     if timeframe not in TIMEFRAME_PLAN:
         return {"ok": False, "error": f"Unsupported timeframe: {tf}", "candles": [],
                 "stale": False, "fetched_at": _iso(now), **base_meta}

@@ -47,6 +47,8 @@ def test_market_candles_fallback_shape_for_live_chart(client, monkeypatch):
     assert data["delayed"] is True
     assert data["candles"][0]["close"] == 1.15
     assert data["candles"][0]["time"] == 1700000000
+    assert data["dataStatus"] == "fallback"
+    assert data["fallback"] is True
 
 
 def test_market_candles_sample_miss_keeps_chart_fallback(client, monkeypatch):
@@ -62,6 +64,8 @@ def test_market_candles_sample_miss_keeps_chart_fallback(client, monkeypatch):
     assert data["ok"] is False
     assert data["sample"] is True
     assert data["candles"] == []
+    assert data["dataStatus"] == "fallback"
+    assert data["live"] is False
 
 
 def test_market_quotes_match_live_watchlist_reader(client, monkeypatch):
