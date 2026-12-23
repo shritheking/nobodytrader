@@ -95,7 +95,8 @@ class FyersWebSocketManager:
             def on_error(error: Any) -> None:
                 if "invalid_symbols" not in str(error):
                     self._ws_status = "error"
-                token_manager.log_error(f"FYERS WebSocket error: {error}")
+                kind = type(error).__name__ if isinstance(error, BaseException) else "connection_error"
+                token_manager.log_error(f"FYERS WebSocket error ({kind}).")
 
             def on_close(message: Any) -> None:
                 self._ws_status = "disconnected"

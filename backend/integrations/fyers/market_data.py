@@ -7,11 +7,14 @@ from integrations.fyers.token_manager import token_manager
 
 def _handle_auth_error(resp: dict[str, Any]) -> None:
     msg = str(resp.get("message", ""))
-    if resp.get("code") in (-15, -16, -17) or "token" in msg.lower() or "expired" in msg.lower():
+    code = resp.get("code")
+    if code in (-15, -16, -17) or "token" in msg.lower() or "expired" in msg.lower():
         token_manager.set_status("expired")
+        token_manager.log_error("FYERS token expired or invalid.")
     else:
         token_manager.set_status("error")
-    token_manager.log_error(msg or "FYERS API error")
+        suffix = f" (code {code})" if isinstance(code, int) else ""
+        token_manager.log_error(f"FYERS API error{suffix}.")
 
 
 def fetch_quotes(symbols: list[str]) -> dict[str, Any]:
@@ -28,8 +31,9 @@ def fetch_quotes(symbols: list[str]) -> dict[str, Any]:
         _handle_auth_error(resp)
         return {"ok": False, "error": resp.get("message", "Failed to fetch quotes"), "raw": resp}
     except Exception as exc:
-        token_manager.log_error(f"Quotes error: {exc}")
-        return {"ok": False, "error": str(exc)}
+        err = f"Quotes error ({type(exc).__name__})."
+        token_manager.log_error(err)
+        return {"ok": False, "error": err}
 
 
 def fetch_historical_candles(
@@ -93,8 +97,9 @@ def fetch_historical_candles(
         _handle_auth_error(resp)
         return {"ok": False, "error": resp.get("message", "Failed to fetch candles"), "raw": resp}
     except Exception as exc:
-        token_manager.log_error(f"History error: {exc}")
-        return {"ok": False, "error": str(exc)}
+        err = f"History error ({type(exc).__name__})."
+        token_manager.log_error(err)
+        return {"ok": False, "error": err}
 
 
 def fetch_market_depth(symbol: str) -> dict[str, Any]:
@@ -110,8 +115,9 @@ def fetch_market_depth(symbol: str) -> dict[str, Any]:
         _handle_auth_error(resp)
         return {"ok": False, "error": resp.get("message", "Failed to fetch depth")}
     except Exception as exc:
-        token_manager.log_error(f"Depth error: {exc}")
-        return {"ok": False, "error": str(exc)}
+        err = f"Depth error ({type(exc).__name__})."
+        token_manager.log_error(err)
+        return {"ok": False, "error": err}
 
 
 def fetch_market_status() -> dict[str, Any]:
@@ -125,5 +131,6 @@ def fetch_market_status() -> dict[str, Any]:
         _handle_auth_error(resp)
         return {"ok": False, "error": resp.get("message", "Failed to fetch market status")}
     except Exception as exc:
-        token_manager.log_error(f"Market status error: {exc}")
-        return {"ok": False, "error": str(exc)}
+        err = f"Market status error ({type(exc).__name__})."
+        token_manager.log_error(err)
+        return {"ok": False, "error": err}
