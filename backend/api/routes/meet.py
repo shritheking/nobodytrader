@@ -263,6 +263,7 @@ async def meet_signaling(
 _POLL_LOCK = threading.Lock()
 _POLL_PEERS: dict[str, dict[str, dict]] = {}
 _POLL_MAIL: dict[tuple[str, str], list[dict]] = {}
+_POLL_REMOVED: set[tuple[str, str]] = set()
 _POLL_TTL = 20.0
 
 
@@ -358,6 +359,44 @@ async def meet_signaling_poll(request: Request, store: MeetStore = Depends(get_m
             "meeting": public_meeting(meeting),
         }
 
+    if action == "host-control" and request.method == "POST":
+        access, err = _require_poll_access(request, code, store)
+        if err:
+            return err
+        user, _meeting = access
+        peer_id = str(body.get("peerId") or "")
+        with _POLL_LOCK:
+            peer = _owned_poll_peer(code, peer_id, user["id"])
+            if not peer:
+                return _meet_fail(403, "forbidden", "That meeting peer does not belong to you.")
+            if peer.get("role") != "host":
+                return _meet_fail(403, "forbidden", "Only the host can do that.")
+            control = str(body.get("control") or "")
+            target = str(body.get("targetPeerId") or body.get("to") or "")
+            peers = _poll_participants(code)
+            if control == "end":
+                store.set_status(code, "ended")
+                for other in peers:
+                    if other["peerId"] != peer_id:
+                        _deliver_poll(code, other["peerId"], {"type": "ended", "from": peer_id})
+            elif control == "mute-all":
+                for other in peers:
+                    if other["peerId"] != peer_id:
+                        _deliver_poll(code, other["peerId"], {"type": "mute-request", "from": peer_id})
+            elif control in ("mute-request", "remove"):
+                if not target or target == peer_id:
+                    return _meet_fail(422, "invalid_target", "Choose another participant.")
+                _deliver_poll(code, target, {
+                    "type": "removed" if control == "remove" else "mute-request",
+                    "from": peer_id,
+                })
+                if control == "remove":
+                    (_POLL_PEERS.get(code) or {}).pop(target, None)
+                    _POLL_REMOVED.add((code, target))
+            else:
+                return _meet_fail(422, "invalid_control", "Unknown host control.")
+            return {"ok": True}
+
     if action in ("poll", "chat", "leave", "presence") and request.method in ("GET", "POST"):
         if action != "poll" and request.method != "POST":
             return _meet_fail(405, "method_not_allowed", "Method/action not supported.")
@@ -367,6 +406,9 @@ async def meet_signaling_poll(request: Request, store: MeetStore = Depends(get_m
         user, _meeting = access
         peer_id = str(body.get("peerId") or request.query_params.get("peerId") or "")
         with _POLL_LOCK:
+            if action == "poll" and (code, peer_id) in _POLL_REMOVED:
+                _POLL_REMOVED.discard((code, peer_id))
+                return {"ok": True, "messages": [{"type": "removed"}], "participants": []}
             peer = _owned_poll_peer(code, peer_id, user["id"])
             if not peer:
                 return _meet_fail(403, "forbidden", "That meeting peer does not belong to you.")

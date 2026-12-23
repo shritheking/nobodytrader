@@ -386,11 +386,21 @@ export default async function handler(req, res) {
             await deliver(code, other.peerId, { type: "ended", from: owned.peer.peerId });
           }
         }
+      } else if (body.control === "mute-all") {
+        for (const other of peers) {
+          if (other.peerId !== owned.peer.peerId) {
+            await deliver(code, other.peerId, { type: "mute-request", from: owned.peer.peerId });
+          }
+        }
       } else if (["mute-request", "remove"].includes(body.control)) {
-        await deliver(code, String(body.to || ""), {
+        const target = String(body.targetPeerId || body.to || "");
+        await deliver(code, target, {
           type: body.control === "remove" ? "removed" : "mute-request", from: owned.peer.peerId,
         });
-        if (body.control === "remove") await kv(["HDEL", presenceKey(code), String(body.to || "")]);
+        if (body.control === "remove") {
+          await kv(["SET", `nt:meet:removed:${code}:${target}`, "1", "EX", 120]);
+          await kv(["HDEL", presenceKey(code), target]);
+        }
       } else {
         return fail(res, 422, "invalid_control", "Unknown host control.");
       }
@@ -401,6 +411,13 @@ export default async function handler(req, res) {
       const body = req.method === "POST" ? await readBody(req) : {};
       const code = String(body.code || req.query?.code || "").toLowerCase();
       const peerId = String(body.peerId || req.query?.peerId || "");
+      const user = await currentUser(req);
+      if (!user) return fail(res, 401, "unauthorized", "Please sign in to continue.");
+      const removed = await kv(["GET", `nt:meet:removed:${code}:${peerId}`]);
+      if (removed) {
+        await kv(["DEL", `nt:meet:removed:${code}:${peerId}`]);
+        return res.status(200).json({ ok: true, messages: [{ type: "removed" }], participants: [] });
+      }
       const owned = await requireOwnedPeer(req, res, code, peerId);
       if (!owned) return;
       const peer = { ...owned.peer, ts: Date.now() };
