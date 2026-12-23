@@ -109,7 +109,20 @@ async function participants(code) {
       } catch { /* ignore malformed presence */ }
     }
   }
-  return list.map(({ ts, ...peer }) => peer);
+  return list.map(({ ts, userId, ...peer }) => peer);
+}
+
+async function loadPeer(code, peerId) {
+  if (!peerId) return null;
+  const raw = await kv(["HGET", presenceKey(code), String(peerId)]);
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
+function publicPeer(peer) {
+  if (!peer) return null;
+  const { ts, userId, ...rest } = peer;
+  return rest;
 }
 
 async function deliver(code, to, message) {
@@ -169,6 +182,17 @@ async function requireMeetingAccess(req, res, code) {
     return null;
   }
   return { user, meeting };
+}
+
+async function requireOwnedPeer(req, res, code, claimedPeerId) {
+  const access = await requireMeetingAccess(req, res, code);
+  if (!access) return null;
+  const peer = await loadPeer(code, claimedPeerId);
+  if (!peer || peer.userId !== access.user.id) {
+    fail(res, 403, "forbidden", "That meeting peer does not belong to you.");
+    return null;
+  }
+  return { ...access, peer };
 }
 
 export default async function handler(req, res) {
@@ -273,16 +297,19 @@ export default async function handler(req, res) {
       const user = access.user;
       const role = meeting.hostUserId === user.id || user.role === "admin" || user.role === "mentor"
         ? "host" : "participant";
+      let peerId = randomUUID().replace(/-/g, "");
+      while (await loadPeer(code, peerId)) peerId = randomUUID().replace(/-/g, "");
       const peer = {
-        peerId: String(body.peerId || randomUUID().replace(/-/g, "").slice(0, 12)),
-        name: String(body.name || "Trader").slice(0, 60),
+        peerId,
+        userId: user.id,
+        name: String(user.name || "Trader").slice(0, 60),
         role, mic: false, cam: false, hand: false, sharing: false, ts: Date.now(),
       };
       const existing = await participants(code);
       await kv(["HSET", presenceKey(code), peer.peerId, JSON.stringify(peer)]);
       await kv(["EXPIRE", presenceKey(code), 3600]);
       for (const other of existing) {
-        await deliver(code, other.peerId, { type: "peer-joined", peer: { ...peer, ts: undefined } });
+        await deliver(code, other.peerId, { type: "peer-joined", peer: publicPeer(peer) });
       }
       return res.status(200).json({
         ok: true, type: "welcome", code, peerId: peer.peerId, role,
@@ -293,16 +320,15 @@ export default async function handler(req, res) {
     if (req.method === "POST" && action === "presence") {
       const body = await readBody(req);
       const code = String(body.code || "").toLowerCase();
-      if (!(await requireMeetingAccess(req, res, code))) return;
-      const raw = await kv(["HGET", presenceKey(code), String(body.peerId || "")]);
-      if (!raw) return fail(res, 404, "not_found", "Peer not in meeting.");
-      const peer = { ...JSON.parse(raw),
+      const owned = await requireOwnedPeer(req, res, code, String(body.peerId || ""));
+      if (!owned) return;
+      const peer = { ...owned.peer,
         mic: Boolean(body.mic), cam: Boolean(body.cam),
         hand: Boolean(body.hand), sharing: Boolean(body.sharing), ts: Date.now() };
       await kv(["HSET", presenceKey(code), peer.peerId, JSON.stringify(peer)]);
       for (const other of await participants(code)) {
         if (other.peerId !== peer.peerId) {
-          await deliver(code, other.peerId, { type: "presence", peer: { ...peer, ts: undefined } });
+          await deliver(code, other.peerId, { type: "presence", peer: publicPeer(peer) });
         }
       }
       return res.status(200).json({ ok: true });
@@ -311,36 +337,40 @@ export default async function handler(req, res) {
     if (req.method === "POST" && action === "leave") {
       const body = await readBody(req);
       const code = String(body.code || "").toLowerCase();
-      if (!(await requireMeetingAccess(req, res, code))) return;
-      await kv(["HDEL", presenceKey(code), String(body.peerId || "")]);
+      const owned = await requireOwnedPeer(req, res, code, String(body.peerId || ""));
+      if (!owned) return;
+      await kv(["HDEL", presenceKey(code), owned.peer.peerId]);
       for (const other of await participants(code)) {
-        await deliver(code, other.peerId, { type: "peer-left", peerId: body.peerId });
+        await deliver(code, other.peerId, { type: "peer-left", peerId: owned.peer.peerId });
       }
       return res.status(200).json({ ok: true });
     }
 
     if (req.method === "POST" && action === "signal") {
       const body = await readBody(req);
-      if (!(await requireMeetingAccess(req, res, String(body.code || "").toLowerCase()))) return;
+      const code = String(body.code || "").toLowerCase();
+      const owned = await requireOwnedPeer(req, res, code, String(body.peerId || body.from || ""));
+      if (!owned) return;
       if (!["offer", "answer", "ice"].includes(body.type)) {
         return fail(res, 422, "invalid_signal", "Signal type must be offer, answer or ice.");
       }
-      await deliver(String(body.code || "").toLowerCase(), String(body.to || ""),
-        { type: body.type, from: body.from, payload: body.payload });
+      await deliver(code, String(body.to || ""),
+        { type: body.type, from: owned.peer.peerId, payload: body.payload });
       return res.status(200).json({ ok: true });
     }
 
     if (req.method === "POST" && action === "chat") {
       const body = await readBody(req);
       const code = String(body.code || "").toLowerCase();
-      if (!(await requireMeetingAccess(req, res, code))) return;
+      const owned = await requireOwnedPeer(req, res, code, String(body.peerId || ""));
+      if (!owned) return;
       const text = String(body.text || "").trim().slice(0, 1000);
       if (!text) return fail(res, 422, "empty_chat", "Message is empty.");
       for (const other of await participants(code)) {
-        if (other.peerId !== body.peerId) {
+        if (other.peerId !== owned.peer.peerId) {
           await deliver(code, other.peerId, {
-            type: "chat", from: body.peerId,
-            name: String(body.name || "Trader").slice(0, 60), text,
+            type: "chat", from: owned.peer.peerId,
+            name: owned.peer.name, text,
             at: new Date().toISOString(),
           });
         }
@@ -351,10 +381,10 @@ export default async function handler(req, res) {
     if (req.method === "POST" && action === "host-control") {
       const body = await readBody(req);
       const code = String(body.code || "").toLowerCase();
-      if (!(await requireMeetingAccess(req, res, code))) return;
+      const owned = await requireOwnedPeer(req, res, code, String(body.peerId || ""));
+      if (!owned) return;
+      if (owned.peer.role !== "host") return fail(res, 403, "forbidden", "Only the host can do that.");
       const peers = await participants(code);
-      const me = peers.find((p) => p.peerId === body.peerId);
-      if (!me || me.role !== "host") return fail(res, 403, "forbidden", "Only the host can do that.");
       if (body.control === "end") {
         const meeting = await getMeeting(code);
         if (meeting) {
@@ -362,11 +392,13 @@ export default async function handler(req, res) {
           await kv(["SET", meetKey(code), JSON.stringify(meeting)]);
         }
         for (const other of peers) {
-          if (other.peerId !== body.peerId) await deliver(code, other.peerId, { type: "ended", from: body.peerId });
+          if (other.peerId !== owned.peer.peerId) {
+            await deliver(code, other.peerId, { type: "ended", from: owned.peer.peerId });
+          }
         }
       } else if (["mute-request", "remove"].includes(body.control)) {
         await deliver(code, String(body.to || ""), {
-          type: body.control === "remove" ? "removed" : "mute-request", from: body.peerId,
+          type: body.control === "remove" ? "removed" : "mute-request", from: owned.peer.peerId,
         });
         if (body.control === "remove") await kv(["HDEL", presenceKey(code), String(body.to || "")]);
       } else {
@@ -378,13 +410,10 @@ export default async function handler(req, res) {
     if (req.method === "GET" && action === "poll") {
       const code = String(req.query?.code || "").toLowerCase();
       const peerId = String(req.query?.peerId || "");
-      if (!(await requireMeetingAccess(req, res, code))) return;
-      // Refresh own presence heartbeat.
-      const raw = await kv(["HGET", presenceKey(code), peerId]);
-      if (raw) {
-        const peer = { ...JSON.parse(raw), ts: Date.now() };
-        await kv(["HSET", presenceKey(code), peerId, JSON.stringify(peer)]);
-      }
+      const owned = await requireOwnedPeer(req, res, code, peerId);
+      if (!owned) return;
+      const peer = { ...owned.peer, ts: Date.now() };
+      await kv(["HSET", presenceKey(code), owned.peer.peerId, JSON.stringify(peer)]);
       const messages = [];
       for (let i = 0; i < 20; i += 1) {
         const item = await kv(["RPOP", mailboxKey(code, peerId)]);

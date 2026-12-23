@@ -162,8 +162,9 @@ def ice_servers() -> list[dict[str, Any]]:
 
 # ------------------------------------------------------------ signaling rooms
 class Peer:
-    def __init__(self, peer_id: str, name: str, role: str, send):
+    def __init__(self, peer_id: str, name: str, role: str, send, user_id: str = ""):
         self.peer_id = peer_id
+        self.user_id = user_id
         self.name = name or "Trader"
         self.role = role  # 'host' | 'participant'
         self.send = send  # async callable(dict)
@@ -228,6 +229,11 @@ class MeetRoom:
         peer = self.peers.get(peer_id)
         if peer is None or self.ended:
             return
+        for claimed in (message.get("peerId"), message.get("from")):
+            claimed_id = str(claimed or "")
+            if claimed_id and claimed_id != peer_id:
+                await peer.send({"type": "error", "message": "That meeting peer does not belong to you."})
+                return
         msg_type = str(message.get("type") or "")
 
         if msg_type in self.HOST_ONLY and peer.role != "host":

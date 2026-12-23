@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hmac
 import json
-import uuid
+import secrets
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
@@ -188,7 +188,7 @@ async def meet_signaling(
 
     await websocket.accept()
     room = room_manager.room(code)
-    peer_id = uuid.uuid4().hex[:12]
+    peer_id = secrets.token_hex(16)
 
     async def send(message: dict):
         try:
@@ -198,9 +198,10 @@ async def meet_signaling(
 
     peer = Peer(
         peer_id=peer_id,
-        name=(name or "Trader")[:60],
+        name=(user.get("name") or "Trader")[:60],
         role="host" if is_host else "participant",
         send=send,
+        user_id=user["id"],
     )
     welcome = await room.join(peer)
     welcome["meeting"] = public_meeting(meeting)
