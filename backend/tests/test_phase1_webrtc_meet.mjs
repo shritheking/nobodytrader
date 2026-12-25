@@ -85,6 +85,7 @@ class MockRTCPeerConnection {
     this.localDescription = null;
     this.remoteDescription = null;
     this.senders = [];
+    this.transceivers = [];
     this.addedIce = [];
     this.restartIceCalled = 0;
     this.closed = false;
@@ -105,7 +106,30 @@ class MockRTCPeerConnection {
       },
     };
     this.senders.push(sender);
+    this.transceivers.push({ mid: track.kind, direction: "sendrecv", sender, receiver: { track: { kind: track.kind } } });
     return sender;
+  }
+  addTransceiver(kind, opts = {}) {
+    const sender = {
+      track: null,
+      replacedWith: [],
+      async replaceTrack(nextTrack) {
+        this.track = nextTrack;
+        this.replacedWith.push(nextTrack);
+      },
+    };
+    this.senders.push(sender);
+    const trans = {
+      mid: kind,
+      direction: opts.direction || "sendrecv",
+      sender,
+      receiver: { track: { kind } },
+    };
+    this.transceivers.push(trans);
+    return trans;
+  }
+  getTransceivers() {
+    return this.transceivers;
   }
   getSenders() {
     return this.senders;
@@ -394,10 +418,97 @@ const recoveryOffers = deliveredSignals.slice(signalsBeforeRecovery).filter((s) 
 assert(recoveryOffers.length === 1, "Test 12 failed: recovery offer was not sent after ICE restart");
 assert(recoveryOffers[0].payload.sdp === "v=0-offer-restart", "Test 12 failed: recovery offer did not use iceRestart");
 
+// Test 13: Camera denied/off (recvonly) -> startScreenShare upgrades transceiver & renegotiates
+const ssRecvOnly = new MockMediaStreamTrack("video", "screen-recvonly");
+const camOffPeer = makePeer("peer-camoff", {
+  async getUserMedia() {
+    const err = new Error("NotAllowed");
+    err.name = "NotAllowedError";
+    throw err;
+  },
+  async getDisplayMedia() {
+    return new MockMediaStream([ssRecvOnly]);
+  },
+});
+const viewerPeer = makePeer("peer-zviewer", {});
+await camOffPeer.rtc.acquireMedia(true, true);
+await camOffPeer.rtc.syncPeers([
+  { peerId: "peer-camoff", name: "Presenter" },
+  { peerId: "peer-zviewer", name: "Viewer" },
+]);
+await viewerPeer.rtc.syncPeers([
+  { peerId: "peer-camoff", name: "Presenter" },
+  { peerId: "peer-zviewer", name: "Viewer" },
+]);
+const camOffPc = camOffPeer.rtc.getPcMap().get("peer-zviewer").pc;
+const vTransBefore = camOffPc.getTransceivers().find((t) => t.mid === "video");
+assert(vTransBefore.direction === "recvonly", "Test 13 failed: expected initial recvonly video transceiver");
+const sigBeforeScreen = deliveredSignals.length;
+const startedRecvOnly = await camOffPeer.rtc.startScreenShare();
+assert(startedRecvOnly, "Test 13 failed: startScreenShare failed on recvonly peer");
+assert(vTransBefore.direction === "sendrecv", "Test 13 failed: video transceiver not upgraded to sendrecv");
+assert(vTransBefore.sender.track === ssRecvOnly, "Test 13 failed: screen track not attached to sender");
+const renegOffers = deliveredSignals.slice(sigBeforeScreen).filter((s) => s.type === "offer");
+assert(renegOffers.length === 1, "Test 13 failed: renegotiation offer not sent after recvonly->sendrecv");
+await camOffPeer.rtc.stopScreenShare();
+assert(vTransBefore.sender.track === null && camOffPeer.rtc.getScreenStream() === null, "Test 13 failed: stopScreenShare did not clear track");
+
+// Test 14: Cancelled getDisplayMedia handled gracefully without throwing
+const cancelSharePeer = makePeer("peer-cancelshare", {
+  async getUserMedia() { return new MockMediaStream([new MockMediaStreamTrack("audio"), new MockMediaStreamTrack("video")]); },
+  async getDisplayMedia() {
+    const err = new Error("Permission dismissed");
+    err.name = "NotAllowedError";
+    throw err;
+  },
+});
+const cancelSs = await cancelSharePeer.rtc.startScreenShare();
+assert(cancelSs === null && cancelSharePeer.rtc.getScreenStream() === null, "Test 14 failed: cancelled screen share did not return null");
+assert(cancelSharePeer.notes.some((n) => n.includes("cancelled")), "Test 14 failed: cancellation note missing");
+
+// Test 15: displaySurface === "monitor" triggers recommendation warning and resets on stop
+const monTrack = new MockMediaStreamTrack("video", "mon-screen");
+monTrack.getSettings = () => ({ displaySurface: "monitor" });
+const monPeer = makePeer("peer-mon", {
+  async getUserMedia() { return new MockMediaStream([new MockMediaStreamTrack("audio"), new MockMediaStreamTrack("video")]); },
+  async getDisplayMedia() { return new MockMediaStream([monTrack]); },
+});
+await monPeer.rtc.acquireMedia(true, true);
+await monPeer.rtc.startScreenShare();
+assert(monPeer.rtc.getShareSurface() === "monitor", "Test 15 failed: getShareSurface did not return monitor");
+assert(monPeer.notes.some((n) => n.includes("browser tab or separate window")), "Test 15 failed: monitor warning missing");
+await monPeer.rtc.stopScreenShare();
+assert(monPeer.rtc.getShareSurface() === "", "Test 15 failed: getShareSurface did not reset on stop");
+
+// Test 16: reacquireCam preserves existing audio track, upgrades recvonly->sendrecv, and handles denial
+const micOnlyTrack = new MockMediaStreamTrack("audio", "mic-only");
+let allowCamOnRetry = false;
+const reacqPeer = makePeer("peer-reacq", {
+  async getUserMedia(c) {
+    if (c.audio && c.video) throw new Error("video denied");
+    if (c.audio && !c.video) return new MockMediaStream([micOnlyTrack]);
+    if (c.video && !allowCamOnRetry) throw new Error("NotAllowedError");
+    return new MockMediaStream([new MockMediaStreamTrack("video", "cam-reacq")]);
+  },
+});
+const acqRes = await reacqPeer.rtc.acquireMedia(true, true);
+assert(acqRes.mic === true && acqRes.cam === false, "Test 16 failed: expected audio-only initial state");
+await reacqPeer.rtc.syncPeers([{ peerId: "peer-reacq", name: "Host" }, { peerId: "peer-zviewer", name: "Viewer" }]);
+assert((await reacqPeer.rtc.reacquireCam()) === false, "Test 16 failed: denied reacquireCam should return false");
+allowCamOnRetry = true;
+assert((await reacqPeer.rtc.reacquireCam()) === true, "Test 16 failed: allowed reacquireCam should return true");
+assert(reacqPeer.rtc.getLocalStream().getAudioTracks().includes(micOnlyTrack), "Test 16 failed: existing audio track was lost");
+assert(reacqPeer.rtc.getLocalStream().getVideoTracks().length === 1, "Test 16 failed: new video track not attached");
+
 // Cleanup
 peerA.rtc.closeAll();
 peerB.rtc.closeAll();
 peerC.rtc.closeAll();
+camOffPeer.rtc.closeAll();
+viewerPeer.rtc.closeAll();
+cancelSharePeer.rtc.closeAll();
+monPeer.rtc.closeAll();
+reacqPeer.rtc.closeAll();
 assert(camTrackA.stopped && micTrackA.stopped, "Cleanup failed: local media tracks not stopped on closeAll");
 
-console.log("phase 1 webrtc meet tests passed (12/12 scenarios)");
+console.log("phase 1 webrtc meet tests passed (16/16 scenarios)");

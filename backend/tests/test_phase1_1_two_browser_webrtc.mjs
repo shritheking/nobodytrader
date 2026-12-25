@@ -344,6 +344,31 @@ try {
   await waitStats(studentPage);
   results.audioVideoTxRx = "PASS";
 
+  // 3b. Video flicker test: observe #pv and [data-rvid] for 6.2s with active 2s polling (unchanged state)
+  const watchFlicker = async (page) => {
+    await page.evaluate(() => {
+      window.__vidRecreated = 0;
+      window.__vidObs = new MutationObserver((ms) => {
+        for (const m of ms) {
+          for (const n of m.addedNodes) {
+            if (!n || n.nodeType !== 1) continue;
+            if (n.id === "pv" || (n.matches && n.matches("[data-rvid]")) || (n.querySelector && (n.querySelector("#pv") || n.querySelector("[data-rvid]")))) {
+              window.__vidRecreated += 1;
+            }
+          }
+        }
+      });
+      window.__vidObs.observe(document.body, { childList: true, subtree: true });
+    });
+  };
+  await watchFlicker(mentorPage);
+  await watchFlicker(studentPage);
+  await new Promise((r) => setTimeout(r, 6200));
+  const mRecreated = await mentorPage.evaluate(() => { window.__vidObs.disconnect(); return window.__vidRecreated; });
+  const sRecreated = await studentPage.evaluate(() => { window.__vidObs.disconnect(); return window.__vidRecreated; });
+  assert(mRecreated === 0 && sRecreated === 0, `Video DOM flickered during idle polling: mentor=${mRecreated}, student=${sRecreated}`);
+  results.videoStabilityNoFlicker = "PASS";
+
   // 4. Mic mute/unmute changes actual outgoing audio track
   await mentorPage.click('.gm-dock [data-a="mic"]');
   const micMuted = await mentorPage.evaluate(() => {
@@ -389,6 +414,39 @@ try {
   await mentorPage.click('.gm-sheet [data-a="share"]');
   try {
     await mentorPage.waitForSelector(".gm-stop", { timeout: 8000 });
+    // Verify monitor warning, hide/show preview, remote tiles & audio stay mounted, and Chat/Settings PiP (#pvPip) has no duplicate #pv
+    const duringShareCheck = await mentorPage.evaluate(() => {
+      const warn = document.querySelector(".gm-share-warn")?.textContent || "";
+      const rTiles = document.querySelectorAll("[data-tile]").length;
+      const rAuds = [...document.querySelectorAll("[data-raud]")].map((a) => ({ paused: a.paused, muted: a.muted, hasSrc: !!a.srcObject }));
+      const pvCount = document.querySelectorAll("#pv").length;
+      return { warn, rTiles, rAuds, pvCount };
+    });
+    assert(duringShareCheck.warn.includes("browser tab or separate window"), `Missing monitor share warning: ${duringShareCheck.warn}`);
+    assert(duringShareCheck.rTiles === 1, `Expected 1 remote tile mounted during share, got ${duringShareCheck.rTiles}`);
+    assert(duringShareCheck.rAuds.length === 1 && duringShareCheck.rAuds[0].hasSrc && !duringShareCheck.rAuds[0].paused, `Remote audio stopped during share: ${JSON.stringify(duringShareCheck.rAuds)}`);
+    assert(duringShareCheck.pvCount === 1, `Expected single #pv during share, got ${duringShareCheck.pvCount}`);
+
+    // Hide/Show local screen preview
+    await mentorPage.click('[data-a="toggleSharePrev"]');
+    await mentorPage.waitForSelector(".gm-share-hidden", { timeout: 3000 });
+    const hiddenPv = await mentorPage.evaluate(() => document.querySelectorAll(".gm-share-box video").length);
+    assert(hiddenPv === 0, "Screen preview video was not hidden");
+    await mentorPage.click('[data-a="toggleSharePrev"]');
+    await mentorPage.waitForSelector(".gm-share-box #pv", { timeout: 3000 });
+
+    // Open Chat & check #pvPip has srcObject and no duplicate #pv
+    await mentorPage.click('.gm-dock [data-a="more"]');
+    await mentorPage.waitForSelector('.gm-sheet [data-a="chat"]', { timeout: 3000 });
+    await mentorPage.click('.gm-sheet [data-a="chat"]');
+    await mentorPage.waitForSelector("#pvPip", { timeout: 3000 });
+    const pipCheck = await mentorPage.evaluate(() => ({
+      pvCount: document.querySelectorAll("#pv").length,
+      pipHasSrc: !!document.querySelector("#pvPip")?.srcObject,
+    }));
+    assert(pipCheck.pvCount === 1 && pipCheck.pipHasSrc, `PiP check failed: ${JSON.stringify(pipCheck)}`);
+    await mentorPage.click(".gm-pip");
+
     const duringShareTrackId = await mentorPage.evaluate(() => {
       const pc = window.__pcs.find((p) => p.connectionState === "connected");
       const vSender = pc.getSenders().find((s) => s.track && s.track.kind === "video");
