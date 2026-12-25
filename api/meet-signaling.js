@@ -182,10 +182,15 @@ function sanitizeIceServers(list) {
 async function fetchMeteredIceServers() {
   const appName = String(process.env.METERED_APP_NAME || "").trim();
   const apiKey = String(process.env.METERED_TURN_API_KEY || "").trim();
-  if (!appName || !apiKey || !/^[a-z0-9-]+$/i.test(appName)) return [];
+  if (!appName || !apiKey) {
+    return { servers: [], diag: { meteredConfigured: false, appNameValid: false, fetchSucceeded: false, errorCategory: "missing_env" } };
+  }
+  if (!/^[a-z0-9-]+$/i.test(appName)) {
+    return { servers: [], diag: { meteredConfigured: true, appNameValid: false, fetchSucceeded: false, errorCategory: "invalid_app_name" } };
+  }
   const cacheKey = `${appName}\0${apiKey}`;
   if (iceCache && iceCache.cacheKey === cacheKey && Date.now() < iceCache.expiresAt) {
-    return iceCache.servers;
+    return { servers: iceCache.servers, diag: { meteredConfigured: true, appNameValid: true, fetchSucceeded: true, errorCategory: "ok" } };
   }
   const timeoutMs = Math.max(200, Number(process.env.METERED_TURN_TIMEOUT_MS || 2500));
   const ac = new AbortController();
@@ -195,24 +200,63 @@ async function fetchMeteredIceServers() {
       `https://${appName}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(apiKey)}`,
       { method: "GET", signal: ac.signal },
     );
-    if (!resp || !resp.ok) return [];
-    const raw = await resp.json().catch(() => null);
+    if (!resp || !resp.ok) {
+      const st = resp ? resp.status : 0;
+      const cat = st >= 500 ? "http_5xx" : st ? `http_${st}` : "http_error";
+      return { servers: [], diag: { meteredConfigured: true, appNameValid: true, fetchSucceeded: false, errorCategory: cat } };
+    }
+    let raw;
+    try {
+      raw = await resp.json();
+    } catch {
+      return { servers: [], diag: { meteredConfigured: true, appNameValid: true, fetchSucceeded: false, errorCategory: "invalid_json" } };
+    }
+    if (!Array.isArray(raw)) {
+      return { servers: [], diag: { meteredConfigured: true, appNameValid: true, fetchSucceeded: false, errorCategory: "malformed_response" } };
+    }
     const clean = sanitizeIceServers(raw);
-    if (!clean.length) return [];
+    if (!clean.length) {
+      return { servers: [], diag: { meteredConfigured: true, appNameValid: true, fetchSucceeded: false, errorCategory: "empty_response" } };
+    }
     iceCache = { cacheKey, expiresAt: Date.now() + 60000, servers: clean };
-    return clean;
-  } catch {
-    return [];
+    return { servers: clean, diag: { meteredConfigured: true, appNameValid: true, fetchSucceeded: true, errorCategory: "ok" } };
+  } catch (err) {
+    const cat = err && err.name === "AbortError" ? "timeout" : "fetch_error";
+    return { servers: [], diag: { meteredConfigured: true, appNameValid: true, fetchSucceeded: false, errorCategory: cat } };
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function getIceServers() {
+function summarizeIceDiag(servers, meteredDiag) {
+  let turnUrlCount = 0;
+  let stunUrlCount = 0;
+  let credentialsPresent = false;
+  for (const s of servers) {
+    if (s.username || s.credential) credentialsPresent = true;
+    const urls = Array.isArray(s.urls) ? s.urls : [s.urls];
+    for (const u of urls) {
+      if (/^turns?:/i.test(String(u))) turnUrlCount += 1;
+      else if (/^stuns?:/i.test(String(u))) stunUrlCount += 1;
+    }
+  }
+  return {
+    meteredConfigured: Boolean(meteredDiag.meteredConfigured),
+    appNameValid: Boolean(meteredDiag.appNameValid),
+    fetchSucceeded: Boolean(meteredDiag.fetchSucceeded),
+    iceServerCount: servers.length,
+    turnUrlCount,
+    stunUrlCount,
+    credentialsPresent,
+    errorCategory: String(meteredDiag.errorCategory || "unknown"),
+  };
+}
+
+async function getIceConfigWithDiag() {
   const base = staticIceServers();
-  const metered = await fetchMeteredIceServers();
-  if (!metered.length) return base;
-  return [base[0], ...metered, ...base.slice(1)];
+  const { servers: metered, diag } = await fetchMeteredIceServers();
+  const combined = metered.length ? [base[0], ...metered, ...base.slice(1)] : base;
+  return { iceServers: combined, iceDiag: summarizeIceDiag(combined, diag) };
 }
 
 function fail(res, status, error, message) {
@@ -372,7 +416,8 @@ export default async function handler(req, res) {
       if (!access) return;
       const banned = await kv(["GET", `nt:meet:banned:${code}:${access.user.id}`]);
       if (banned) return fail(res, 403, "removed", "You were removed from this meeting.");
-      return res.status(200).json({ ok: true, provider: "nobody-meet", iceServers: await getIceServers() });
+      const { iceServers, iceDiag } = await getIceConfigWithDiag();
+      return res.status(200).json({ ok: true, provider: "nobody-meet", iceServers, iceDiag });
     }
     if (req.method === "POST" && action === "create-meeting") {
       const user = await currentUser(req);
@@ -545,10 +590,10 @@ export default async function handler(req, res) {
             }
             await deliver(code, other.peerId, { type: "peer-joined", peer: publicPeer(peer) });
           }
-          const iceServers = await getIceServers();
+          const { iceServers, iceDiag } = await getIceConfigWithDiag();
           return res.status(200).json({
             ok: true, type: "welcome", code, peerId: peer.peerId, role,
-            participants: existing, meeting, iceServers,
+            participants: existing, meeting, iceServers, iceDiag,
           });
         }, { attempts: 20, ttlSec: 5 });
       } catch (err) {

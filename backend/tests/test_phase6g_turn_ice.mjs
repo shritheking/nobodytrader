@@ -1,5 +1,8 @@
 import { createServer } from "node:http";
 import { createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
 
 function assert(cond, msg) {
   if (!cond) throw new Error(msg);
@@ -37,6 +40,12 @@ globalThis.fetch = async (url, options = {}) => {
   if (target.includes(".metered.live/api/v1/turn/credentials")) {
     meteredFetchCount += 1;
     lastMeteredUrl = target;
+    if (meteredMode === "http401") {
+      return { ok: false, status: 401, json: async () => ({ error: "unauthorized" }) };
+    }
+    if (meteredMode === "http403") {
+      return { ok: false, status: 403, json: async () => ({ error: "forbidden" }) };
+    }
     if (meteredMode === "http500") {
       return { ok: false, status: 500, json: async () => ({ error: "server_error" }) };
     }
@@ -157,6 +166,7 @@ try {
   delete process.env.METERED_TURN_API_KEY;
   const jMissing = await callApi("POST", "action=join", studentCookie, { code });
   assert(jMissing.status === 200 && jMissing.data.iceServers.length === 1 && jMissing.data.iceServers[0].urls.includes("stun:stun.l.google.com:19302"), "Missing env STUN fallback failed");
+  assert(jMissing.data.iceDiag && jMissing.data.iceDiag.meteredConfigured === false && jMissing.data.iceDiag.errorCategory === "missing_env", `Unexpected missing_env diag: ${JSON.stringify(jMissing.data.iceDiag)}`);
   assert(meteredFetchCount === 0, "Should not fetch Metered without env vars");
 
   // 2. Static TURN fallback compatibility
@@ -178,6 +188,9 @@ try {
   assert(!jMetered.text.includes("super-secret-metered-key-123"), "API key leaked in join response!");
   assert(lastMeteredUrl === "https://nobodytrader-test.metered.live/api/v1/turn/credentials?apiKey=super-secret-metered-key-123", `Unexpected Metered URL: ${lastMeteredUrl}`);
   const iceList = jMetered.data.iceServers;
+  assert(jMetered.data.iceDiag && jMetered.data.iceDiag.fetchSucceeded === true && jMetered.data.iceDiag.turnUrlCount === 2 && jMetered.data.iceDiag.stunUrlCount === 3 && jMetered.data.iceDiag.credentialsPresent === true && jMetered.data.iceDiag.errorCategory === "ok", `Unexpected Metered diag: ${JSON.stringify(jMetered.data.iceDiag)}`);
+  const diagText = JSON.stringify(jMetered.data.iceDiag);
+  assert(!diagText.includes("nobodytrader-test") && !diagText.includes("u-temp") && !diagText.includes("p-temp") && !diagText.includes("metered.ca"), `Sensitive data leaked in iceDiag: ${diagText}`);
   assert(iceList[0].urls.includes("stun:stun.l.google.com:19302"), "Google STUN missing");
   assert(iceList.some((s) => s.urls === "turn:global.relay.metered.ca:80" && s.username === "u-temp" && s.credential === "p-temp" && !("secretLeak" in s)), "Metered TURN entry not sanitized properly");
   assert(!iceList.some((s) => String(s.urls).includes("http://")), "Disallowed http scheme was not stripped");
@@ -189,12 +202,22 @@ try {
   assert(!iceCfgCached.text.includes("super-secret-metered-key-123"), "API key leaked in ice-config response!");
   assert(meteredFetchCount === 1, `Cache miss occurred unexpectedly: ${meteredFetchCount}`);
 
-  // 4. Error resilience (HTTP 500, invalid JSON, malformed, bad schemes, timeout) -> safe STUN fallback
-  for (const mode of ["http500", "invalidJson", "malformed", "badSchemes", "timeout"]) {
+  // 4. Error resilience (HTTP 401/403/500, invalid JSON, malformed, bad schemes, timeout) -> safe STUN fallback & exact errorCategory
+  const errCases = [
+    ["http401", "http_401"],
+    ["http403", "http_403"],
+    ["http500", "http_5xx"],
+    ["invalidJson", "invalid_json"],
+    ["malformed", "malformed_response"],
+    ["badSchemes", "empty_response"],
+    ["timeout", "timeout"],
+  ];
+  for (const [mode, expectedCat] of errCases) {
     process.env.METERED_TURN_API_KEY = `secret-key-${mode}`; // rotate key to bypass 60s cache
     meteredMode = mode;
     const res = await callApi("GET", `action=ice-config&code=${encodeURIComponent(code)}`, studentCookie);
     assert(res.status === 200 && res.data.iceServers.length === 1 && res.data.iceServers[0].urls.includes("stun:stun.l.google.com:19302"), `Fallback failed for ${mode}: ${res.text}`);
+    assert(res.data.iceDiag && res.data.iceDiag.fetchSucceeded === false && res.data.iceDiag.errorCategory === expectedCat, `Expected ${expectedCat} for ${mode}, got ${JSON.stringify(res.data.iceDiag)}`);
     assert(!res.text.includes(`secret-key-${mode}`), `API key leaked on ${mode}`);
   }
 
@@ -202,7 +225,7 @@ try {
   process.env.METERED_APP_NAME = "bad.app/name";
   const countBeforeBadApp = meteredFetchCount;
   const badAppRes = await callApi("GET", `action=ice-config&code=${encodeURIComponent(code)}`, studentCookie);
-  assert(badAppRes.status === 200 && meteredFetchCount === countBeforeBadApp, "Invalid appName should not call fetch");
+  assert(badAppRes.status === 200 && meteredFetchCount === countBeforeBadApp && badAppRes.data.iceDiag.errorCategory === "invalid_app_name", "Invalid appName should not call fetch");
   process.env.METERED_APP_NAME = "nobodytrader-test";
 
   // 5. Authorization checks on ice-config
@@ -218,7 +241,45 @@ try {
   const bannedIce = await callApi("GET", `action=ice-config&code=${encodeURIComponent(code)}`, studentCookie);
   assert(bannedIce.status === 403 && bannedIce.data.error === "removed", `Expected 403 removed for banned user, got ${bannedIce.status}`);
 
-  console.log("PHASE 6G TURN ICE TESTS PASSED (12/12 scenarios)");
+  // 6. Frontend getStatsSummary relay candidate parsing
+  const htmlBytes = readFileSync(path.resolve("pipforge_trading_chart_v7.html"), "utf8");
+  const startIdx = htmlBytes.indexOf("function createMeetRtc(opts){");
+  const endIdx = htmlBytes.indexOf("window._createMeetRtc=createMeetRtc;");
+  const createMeetRtc = new vm.Script(`(function(){\n${htmlBytes.slice(startIdx, endIdx)}\nreturn createMeetRtc;\n})()`).runInThisContext();
+  class RelayStatsPC {
+    constructor() { this.connectionState = "connected"; this.iceConnectionState = "connected"; this.signalingState = "stable"; }
+    addTransceiver() { return { sender: {}, receiver: {} }; }
+    async createOffer() { return { type: "offer", sdp: "v=0" }; }
+    async setLocalDescription(d) { this.localDescription = d; }
+    async getStats() {
+      return new Map([
+        ["lc1", { id: "lc1", type: "local-candidate", candidateType: "relay" }],
+        ["rc1", { id: "rc1", type: "remote-candidate", candidateType: "srflx" }],
+        ["tr1", { id: "tr1", type: "transport", selectedCandidatePairId: "cp1" }],
+        ["cp1", { id: "cp1", type: "candidate-pair", state: "succeeded", localCandidateId: "lc1", remoteCandidateId: "rc1" }],
+        ["ov1", { id: "ov1", type: "outbound-rtp", kind: "video", framesEncoded: 42 }],
+        ["iv1", { id: "iv1", type: "inbound-rtp", kind: "video", framesDecoded: 38 }],
+        ["oa1", { id: "oa1", type: "outbound-rtp", kind: "audio", packetsSent: 120 }],
+        ["ia1", { id: "ia1", type: "inbound-rtp", kind: "audio", packetsReceived: 115 }],
+      ]);
+    }
+    close() {}
+  }
+  const rtc = createMeetRtc({
+    RTCPeerConnection: RelayStatsPC,
+    RTCSessionDescription: function (d) { return d; },
+    RTCIceCandidate: function (c) { return c; },
+    meetCall: async () => ({ r: { ok: true }, d: { ok: true } }),
+    getCode: () => "c",
+    getPeerId: () => "peer-a",
+  });
+  await rtc.syncPeers([{ peerId: "peer-a" }, { peerId: "peer-b" }]);
+  const summary = await rtc.getStatsSummary();
+  assert(summary.length === 1 && summary[0].relaySelected === true && summary[0].localCandidateType === "relay" && summary[0].remoteCandidateType === "srflx", `Relay summary mismatch: ${JSON.stringify(summary)}`);
+  assert(summary[0].framesEncoded === 42 && summary[0].framesDecoded === 38 && summary[0].audioPacketsSent === 120 && summary[0].audioPacketsReceived === 115, `RTP counters mismatch: ${JSON.stringify(summary)}`);
+  rtc.closeAll();
+
+  console.log("PHASE 6G TURN ICE TESTS PASSED (16/16 scenarios)");
 } finally {
   server.close();
 }
