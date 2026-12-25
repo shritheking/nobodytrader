@@ -607,7 +607,8 @@ body.room-active header,body.room-active #tk,body.room-active main,body.room-act
 .gm-body{flex:1;min-height:0;display:flex;gap:12px;padding:0 14px;position:relative;overflow:hidden}
 .gm-stage{flex:1;min-width:0;min-height:0;display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));grid-auto-rows:minmax(120px,1fr);overflow:auto}
 @media(min-width:801px){.gm-stage{grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-rows:minmax(160px,1fr);max-width:1360px;margin:0 auto;width:100%;height:100%}.gm-tile.host{grid-column:span 2}}
-@media(max-width:600px){.gm-stage{grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:auto;align-content:start}.gm-tile{min-height:110px!important}.gm-tile.host{grid-column:1/-1;min-height:150px!important}}
+@media(max-width:600px){.gm-stage{grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:auto;align-content:start}.gm-tile{min-height:130px!important;aspect-ratio:4/3}.gm-tile.host{grid-column:1/-1;min-height:180px!important;aspect-ratio:16/9}}
+.gm-wait{position:absolute;top:10px;left:10px;z-index:2;background:rgba(15,23,42,.78);color:#e2e8f0;border:1px solid rgba(148,163,184,.35);border-radius:999px;padding:3px 9px;font-size:11px;font-weight:500}
 .gm-tile{position:relative;background:#202124;border:2px solid transparent;border-radius:16px;overflow:hidden;display:grid;place-items:center}
 .gm-tile.host{background:#24262a;border-color:#8ab4f844}
 .gm-tile.sp{border-color:#8ab4f8}
@@ -1277,10 +1278,15 @@ const ensurePeer=async(remoteId,shouldOffer)=>{
   const onState=()=>{
     const st=pc.connectionState||pc.iceConnectionState||"";
     entry.state=st;
-    if(st==="failed"&&!entry.restarting&&String(getPeerId())<String(remoteId)){
-      entry.restarting=true;
-      if(typeof pc.restartIce==="function"){try{pc.restartIce()}catch(e){}}
-      createAndSendOffer(remoteId,entry,{iceRestart:true}).catch(()=>{});
+    if(st==="failed"){
+      onNote("Peer media connection failed (a TURN relay may be required on this network). Retrying…");
+      if(!entry.restarting&&String(getPeerId())<String(remoteId)){
+        entry.restarting=true;
+        if(typeof pc.restartIce==="function"){try{pc.restartIce()}catch(e){}}
+        createAndSendOffer(remoteId,entry,{iceRestart:true}).catch(()=>{});
+      }
+    }else if(st==="disconnected"){
+      onNote("Peer media connection interrupted; reconnecting…");
     }else if(st==="connected"){
       entry.restarting=false;
     }else if(st==="closed"){
@@ -1405,11 +1411,15 @@ const reacquireCam=async()=>{
     onChange();
     return true;
   }catch(e){
-    onNote("Camera permission denied or unavailable.");
+    onErr("Camera permission denied or unavailable. Enable camera access in browser settings and try again.");
     return false;
   }
 };
 let sharingBusy=false;
+const canScreenShare=()=>{
+  const md=cfg.mediaDevices||(typeof navigator!=="undefined"&&navigator.mediaDevices);
+  return !!(md&&typeof md.getDisplayMedia==="function");
+};
 const stopScreenShare=async()=>{
   if(screenStream){
     try{screenStream.getTracks().forEach(t=>t.stop())}catch(e){}
@@ -1423,7 +1433,7 @@ const startScreenShare=async onEndedCb=>{
   if(sharingBusy)return screenStream;
   const md=cfg.mediaDevices||(typeof navigator!=="undefined"&&navigator.mediaDevices);
   if(!md||typeof md.getDisplayMedia!=="function"){
-    onErr("Screen sharing is not supported on this browser.");
+    onNote("Screen sharing requires a desktop browser. You can still view shared screens here.");
     return null;
   }
   sharingBusy=true;
@@ -1487,7 +1497,7 @@ const startSpeakerMonitor=()=>{
   },400);
 };
 const resumeAudio=()=>{if(audioCtx&&audioCtx.state==="suspended")audioCtx.resume().catch(()=>{})};
-return{setIce,syncPeers,ensurePeer,handleSignal,acquireMedia,setMicEnabled,setCamEnabled,reacquireCam,startScreenShare,stopScreenShare,closePeer,closeAll,startSpeakerMonitor,resumeAudio,getLocalStream:()=>localStream,getScreenStream:()=>screenStream,getShareSurface:()=>shareSurface,getRemoteStreams:()=>remoteStreams,getPcMap:()=>pcMap,getActiveSpeaker:()=>activeSpeaker};
+return{setIce,syncPeers,ensurePeer,handleSignal,acquireMedia,setMicEnabled,setCamEnabled,reacquireCam,canScreenShare,startScreenShare,stopScreenShare,closePeer,closeAll,startSpeakerMonitor,resumeAudio,getLocalStream:()=>localStream,getScreenStream:()=>screenStream,getShareSurface:()=>shareSurface,getRemoteStreams:()=>remoteStreams,getPcMap:()=>pcMap,getActiveSpeaker:()=>activeSpeaker};
 }
 window._createMeetRtc=createMeetRtc;
 function room(code,title){const CU=U&&U.name?U:{name:"Trader",email:""};code=String(code||"").trim().toLowerCase();title=String(title||"Live session");
@@ -1550,10 +1560,9 @@ const RI={
 };
 const gmBtn=(a,i,cls,lb)=>`<button type="button" class="gm-btn ${cls}" data-a="${a}" title="${lb}" aria-label="${lb}">${i}</button>`;
 const others=()=>S.peers.filter(p=>p&&p.peerId!=S.peerId);
-const syncTileVideo=(tileEl,vidId,stream,isScreen,muted)=>{
+const syncTileVideo=(tileEl,vidId,stream,isScreen,muted,fallbackName)=>{
   let v=tileEl.querySelector("video");
   if(!v){
-    tileEl.querySelectorAll(".avb").forEach(a=>a.remove());
     v=document.createElement("video");
     if(vidId==="pv"||vidId==="pvSelf")v.id=vidId;else{v.className="gm-rvid";v.dataset.rvid=vidId}
     v.autoplay=true;v.playsInline=true;if(muted)v.muted=true;
@@ -1565,10 +1574,43 @@ const syncTileVideo=(tileEl,vidId,stream,isScreen,muted)=>{
   if(muted)v.muted=true;
   const srcChanged=!!(stream&&v.srcObject!==stream);
   if(srcChanged)v.srcObject=stream;
+  const hasFrames=()=>{
+    const vt=stream&&typeof stream.getVideoTracks==="function"?stream.getVideoTracks()[0]:null;
+    return !!(v.videoWidth>0&&(!vt||vt.readyState!=="ended"));
+  };
+  const reveal=()=>{
+    if(!fallbackName||hasFrames()){
+      v.style.opacity="1";
+      v.style.position="";
+      v.style.inset="";
+      tileEl.querySelectorAll(".avb,.gm-wait").forEach(a=>a.remove());
+    }
+  };
+  if(fallbackName&&!hasFrames()){
+    v.style.opacity="0";
+    v.style.position="absolute";
+    v.style.inset="0";
+    if(!tileEl.querySelector(".avb")){
+      const sp=document.createElement("span");sp.className="avb";
+      sp.style.background=`hsl(${hue(fallbackName||"T")} 50% 40%)`;
+      sp.textContent=(fallbackName||"T")[0].toUpperCase();
+      tileEl.appendChild(sp);
+    }
+    if(!tileEl.querySelector(".gm-wait")){
+      const w=document.createElement("span");w.className="gm-wait";w.textContent="Connecting video…";
+      tileEl.appendChild(w);
+    }
+    v.onloadeddata=reveal;
+    v.onresize=reveal;
+    v.onplaying=reveal;
+  }else{
+    reveal();
+  }
   if(stream&&(srcChanged||v.paused))tryPlay(v,false);
 };
 const ensureTileAvatar=(tileEl,name)=>{
   tileEl.querySelectorAll("video").forEach(v=>{v.srcObject=null;v.remove()});
+  tileEl.querySelectorAll(".gm-wait").forEach(w=>w.remove());
   if(!tileEl.querySelector(".avb")){
     const sp=document.createElement("span");sp.className="avb";
     sp.style.background=`hsl(${hue(name||"T")} 50% 40%)`;
@@ -1591,7 +1633,8 @@ const list=others();
 const pn=S.pn=="chat"?`<div class="side gm-chat-fs"><div class="gm-chat-h"><button type="button" class="gm-cir" data-a="chat" aria-label="Close chat">✕</button><span>In-call messages</span></div><div class="gm-info-box"><span style="color:#8ab4f8">${RI.chat}</span><span>Messages are delivered to people in this meeting</span></div><div class="rm" style="padding:10px 14px">${S.msg.length?S.msg.map(m=>`<div class="smsg"><b style="color:#a8c7fa">${esc(m[0])}</b><div>${esc(m[1])}</div></div>`).join(""):`<div style="text-align:center;margin:40px 0;color:#9aa0a6">No chat messages yet</div>`}</div><div class="gm-chat-foot"><div class="gm-chat-note">Everyone will see your message</div><div class="gm-msg-pill"><input id="rc" placeholder="Send message"><button type="button" class="gm-msg-send" data-a="send" aria-label="Send message">${RI.send}</button></div></div></div>`:S.pn=="ppl"?`<div class="side gm-chat-fs"><div class="gm-chat-h"><button type="button" class="gm-cir" data-a="ppl" aria-label="Close people">✕</button><span>People (${list.length+1})</span></div><div class="rm" style="padding:10px 14px">${banner()}${hostBar()}${list.map(p=>`<div class="smsg" style="display:flex;justify-content:space-between;gap:8px;align-items:center"><span>${esc(p.name||"Trader")}${p.role=="host"?` <small class="mu">· Host</small>`:""}${p.mic===false?` <small class="mu">· Muted</small>`:""}</span>${S.role==="host"&&p.peerId&&p.peerId!=S.peerId?`<span style="display:inline-flex;gap:6px"><button type="button" class="btn g" data-mute="${esc(p.peerId)}">Mute</button><button type="button" class="btn g" data-unmute="${esc(p.peerId)}">Ask Unmute</button><button type="button" class="btn g" data-remove="${esc(p.peerId)}">Remove</button></span>`:""}</div>`).join("")}<div class="smsg">${esc(CU.name)} (You)</div></div></div>`:"";
 const pipH=(S.pn=="chat"||S.set)?`<div class="gm-pip" data-a="pipBack" title="Return to call"><div class="gm-pip-v">${vid("pvPip")}<span class="nm" style="left:4px;bottom:4px;font-size:10px!important;padding:1px 5px!important">You</span></div><div class="gm-pip-t"><b>${list.length+1} in call</b><small class="mu">${esc(title)}</small></div></div>`:"";
 const confirmH=S.confirmLeave?`<div class="gm-sheet-bk" style="align-items:center" data-a="stay"><div class="gm-confirm" onclick="event.stopPropagation()"><h3>Leave this call?</h3><p>Are you sure you want to leave the live session?</p><div class="gm-confirm-acts"><button type="button" class="btn g" data-a="stay" style="border-radius:999px">Stay</button><button type="button" class="btn" data-a="leave" style="background:#ea4335;border-radius:999px">Leave call</button></div></div></div>`:"";
-const sheetH=S.more?`<div class="gm-sheet-bk" data-a="more"><div class="gm-sheet" onclick="event.stopPropagation()"><div class="gm-handle"></div><button type="button" class="gm-act ${S.hand?"on":""}" data-a="hand">${RI.hand}<span>${S.hand?"Lower hand":"Raise hand"}</span></button><div class="gm-grid2"><button type="button" class="gm-act ${S.pr?"on":""}" data-a="share">${RI.share}<span>${S.pr?"Stop share":"Share screen"}</span></button><button type="button" class="gm-act ${S.cc?"on":""}" data-a="cc">${RI.cc}<span>Captions</span></button><button type="button" class="gm-act ${S.otg?"on":""}" data-a="otg"><span>On the go</span></button><button type="button" class="gm-act ${S.spk?"on":""}" data-a="spk">${RI.spk}<span>Speaker</span></button></div><button type="button" class="gm-act left ${S.pn=="chat"?"on":""}" data-a="chat">${RI.chat}<span>In-call chat</span></button><button type="button" class="gm-act left" data-a="set">${RI.set}<span>Settings</span></button><div class="gm-grid2"><button type="button" class="gm-act ${S.pn=="ppl"?"on":""}" data-a="ppl">${RI.ppl}<span>People (${list.length+1})</span></button><button type="button" class="gm-act" data-a="copy"><span>Copy link</span></button></div></div></div>`:"";
+const canShare=rtc.canScreenShare();
+const sheetH=S.more?`<div class="gm-sheet-bk" data-a="more"><div class="gm-sheet" onclick="event.stopPropagation()"><div class="gm-handle"></div><button type="button" class="gm-act ${S.hand?"on":""}" data-a="hand">${RI.hand}<span>${S.hand?"Lower hand":"Raise hand"}</span></button><div class="gm-grid2"><button type="button" class="gm-act ${S.pr?"on":""}" data-a="${canShare?"share":"shareUnsupported"}" ${canShare?"":'aria-disabled="true" style="opacity:.55"'}>${RI.share}<span>${S.pr?"Stop share":canShare?"Share screen":"Share screen (Desktop only)"}</span></button><button type="button" class="gm-act ${S.cc?"on":""}" data-a="cc">${RI.cc}<span>Captions</span></button><button type="button" class="gm-act ${S.otg?"on":""}" data-a="otg"><span>On the go</span></button><button type="button" class="gm-act ${S.spk?"on":""}" data-a="spk">${RI.spk}<span>Speaker</span></button></div><button type="button" class="gm-act left ${S.pn=="chat"?"on":""}" data-a="chat">${RI.chat}<span>In-call chat</span></button><button type="button" class="gm-act left" data-a="set">${RI.set}<span>Settings</span></button><div class="gm-grid2"><button type="button" class="gm-act ${S.pn=="ppl"?"on":""}" data-a="ppl">${RI.ppl}<span>People (${list.length+1})</span></button><button type="button" class="gm-act" data-a="copy"><span>Copy link</span></button></div></div></div>`:"";
 const setH=S.set?`<div class="gm-set"><div class="gm-set-h"><button type="button" class="gm-cir" data-a="set" aria-label="Close settings">✕</button><span>Settings</span></div><div class="gm-set-sec"><h4>Audio</h4><label class="gm-set-row"><span>Noise cancellation<small>Filters out sound from your mic that isn't speech</small></span><input type="checkbox" data-set="nc" ${S.nc?"checked":""}></label></div><div class="gm-set-sec"><h4>Video</h4><label class="gm-set-row"><span>Don't show video in tiles<small>Watch only presentations</small></span><input type="checkbox" data-set="noVid" ${S.noVid?"checked":""}></label></div><div class="gm-set-sec"><h4>General</h4><div class="gm-set-row"><span>Host controls<small>${S.role==="host"?"Mute everyone or end this meeting":"Managed by the session host"}</small></span></div>${S.role==="host"?`<div class="gm-set-row">${hostBar()}</div>`:""}<div class="gm-set-row"><span>Language of the call<small>English (India)</small></span></div></div><div class="gm-set-sec"><h4>Captions</h4><label class="gm-set-row"><span>Live captions<small>Show captions in this call</small></span><input type="checkbox" data-set="cc" ${S.cc?"checked":""}></label></div></div>`:"";
 if(!o.querySelector("#gmStage")){
   lastParts.b=lastParts.hb=lastParts.side=lastParts.dock=lastParts.ov="";
@@ -1657,7 +1700,7 @@ list.forEach(p=>{
   tile.classList.toggle("host",p.role=="host");
   tile.classList.toggle("sp",S.sp===p.peerId);
   const rSt=rMap.get(p.peerId),hasLiveV=rSt&&typeof rSt.getVideoTracks==="function"&&rSt.getVideoTracks().some(t=>t.readyState!=="ended"&&t.enabled!==false),showV=hasLiveV&&(p.cam!==false||p.sharing)&&!S.noVid;
-  if(showV)syncTileVideo(tile,p.peerId,rSt,!!p.sharing,false);else ensureTileAvatar(tile,p.name||"T");
+  if(showV)syncTileVideo(tile,p.peerId,rSt,!!p.sharing,false,p.name||"T");else ensureTileAvatar(tile,p.name||"T");
   const aud=tile.querySelector(`[data-raud]`);
   if(aud){
     aud.muted=!S.spk;
@@ -1683,14 +1726,15 @@ const snm=selfTile.querySelector(".nm");if(snm&&snm.textContent!==nextSnm)snm.te
 const handleAct=async(a,extra)=>{if(!a)return;
 if(a=="unlockAudio"){unlockAllMedia();draw();return}
 else if(a=="toggleSharePrev"){S.hideSharePrev=S.hideSharePrev?0:1}
+else if(a=="shareUnsupported"){S.more=0;S.pr=0;S.note="Screen sharing requires a desktop browser. You can still view shared screens here."}
 else if(a=="mic"){S.mic=S.mic?0:1;if(S.st)rtc.setMicEnabled(!!S.mic);syncPresence()}
-else if(a=="cam"){const wantOn=!S.cam;if(wantOn&&(!S.st||!hasLiveVideo(S.st))){const ok=await rtc.reacquireCam();S.st=rtc.getLocalStream();S.cam=ok?1:0;syncPresence();if(document.body.contains(o))draw();return}S.cam=wantOn?1:0;if(S.st)rtc.setCamEnabled(!!S.cam);syncPresence()}
+else if(a=="cam"){const wantOn=!S.cam;if(wantOn&&(!S.st||!hasLiveVideo(S.st))){const ok=await rtc.reacquireCam();S.st=rtc.getLocalStream();S.cam=ok?1:0;if(ok&&S.err&&S.err.indexOf("Camera permission")===0)S.err="";syncPresence();if(document.body.contains(o))draw();return}S.cam=wantOn?1:0;if(S.st)rtc.setCamEnabled(!!S.cam);if(S.cam&&S.err&&S.err.indexOf("Camera permission")===0)S.err="";syncPresence()}
 else if(a=="join"){if(S.busy||S.locked)return;if(!U||U.g){S.err="Please sign in to join this meeting.";draw();return}if(!code){S.err="Reservation or mentor/admin access required.";draw();return}S.busy=1;S.err="";draw();joinMedia().then(()=>meetCall("join",{code})).then(async({r,d})=>{S.busy=0;if(!r.ok||!d.ok||!d.peerId){S.err=meetError(r.status,d);draw();return}S.peerId=d.peerId;S.role=d.role==="host"?"host":"participant";S.peers=Array.isArray(d.participants)?d.participants:[];if(d.iceServers)rtc.setIce(d.iceServers);if(d.meeting&&d.meeting.title)title=d.meeting.title;S.jd=1;S.t=Date.now();rtc.startSpeakerMonitor();await rtc.syncPeers(S.peers);syncPresence();if(S.poll)clearInterval(S.poll);S.poll=setInterval(pollOnce,2000);T.push(S.poll);pollOnce();draw()}).catch(()=>{S.busy=0;S.err="Could not connect to the meeting.";draw()});return}
 else if(a=="askLeave"){S.confirmLeave=1;S.more=0}
 else if(a=="stay"){S.confirmLeave=0}
 else if(a=="pipBack"){S.pn="";S.set=0}
 else if(a=="x"||a=="leave"){stop();return}
-else if(a=="share"){S.more=0;if(S.pr){S.pr=0;S.hideSharePrev=0;await rtc.stopScreenShare();syncPresence();if(document.body.contains(o))draw()}else{draw();const ss=await rtc.startScreenShare(()=>{S.pr=0;S.hideSharePrev=0;syncPresence();if(document.body.contains(o))draw()});if(ss){S.pr=1;S.hideSharePrev=0;syncPresence();if(document.body.contains(o))draw()}}return}
+else if(a=="share"){S.more=0;if(!rtc.canScreenShare()){S.pr=0;S.note="Screen sharing requires a desktop browser. You can still view shared screens here.";draw();return}if(S.pr){S.pr=0;S.hideSharePrev=0;await rtc.stopScreenShare();syncPresence();if(document.body.contains(o))draw()}else{draw();const ss=await rtc.startScreenShare(()=>{S.pr=0;S.hideSharePrev=0;syncPresence();if(document.body.contains(o))draw()});if(ss){S.pr=1;S.hideSharePrev=0;syncPresence();if(document.body.contains(o))draw()}}return}
 else if(a=="hand"){S.hand=S.hand?0:1;S.more=0;syncPresence()}
 else if(a=="more"){S.more=!S.more}
 else if(a=="set"){S.set=!S.set;S.more=0}
