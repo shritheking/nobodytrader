@@ -1205,6 +1205,7 @@ const closePeer=remoteId=>{
   const entry=pcMap.get(remoteId);
   if(entry){
     entry.closed=true;
+    if(entry.restartTimer&&typeof clearTimeout==="function"){clearTimeout(entry.restartTimer);entry.restartTimer=0}
     try{entry.pc&&entry.pc.close()}catch(e){}
     pcMap.delete(remoteId);
   }
@@ -1248,7 +1249,7 @@ const ensurePeer=async(remoteId,shouldOffer)=>{
     return cur;
   }
   const pc=new PC_CTOR({iceServers});
-  const entry={pc,pendingIce:[],offered:false,restarting:false,closed:false,state:"new"};
+  const entry={pc,pendingIce:[],offered:false,restarting:false,restartCount:0,restartTimer:0,closed:false,state:"new"};
   pcMap.set(remoteId,entry);
   const aTrack=getLocalTrack("audio"),vTrack=getOutgoingVideoTrack();
   if(aTrack&&typeof pc.addTrack==="function"){try{const s=pc.addTrack(aTrack,localStream);if(s)s._kind="audio"}catch(e){}}
@@ -1275,20 +1276,29 @@ const ensurePeer=async(remoteId,shouldOffer)=>{
     }
     onChange();
   };
+  const maxRestarts=Number.isFinite(cfg.maxIceRestarts)?cfg.maxIceRestarts:3;
+  const cooldownMs=Number.isFinite(cfg.iceRestartCooldownMs)?cfg.iceRestartCooldownMs:4000;
   const onState=()=>{
     const st=pc.connectionState||pc.iceConnectionState||"";
     entry.state=st;
     if(st==="failed"){
-      onNote("Peer media connection failed (a TURN relay may be required on this network). Retrying…");
-      if(!entry.restarting&&String(getPeerId())<String(remoteId)){
+      if(!entry.restarting&&entry.restartCount<maxRestarts&&String(getPeerId())<String(remoteId)){
         entry.restarting=true;
+        entry.restartCount+=1;
+        onNote("Peer media connection failed (a TURN relay may be required on this network). Retrying…");
         if(typeof pc.restartIce==="function"){try{pc.restartIce()}catch(e){}}
         createAndSendOffer(remoteId,entry,{iceRestart:true}).catch(()=>{});
+        if(entry.restartTimer)clearTimeout(entry.restartTimer);
+        if(typeof setTimeout==="function")entry.restartTimer=setTimeout(()=>{entry.restartTimer=0;if(!entry.closed)entry.restarting=false},cooldownMs);
+      }else if(entry.restartCount>=maxRestarts){
+        onNote("Peer media connection failed after retries (a TURN relay may be required on this network).");
       }
     }else if(st==="disconnected"){
       onNote("Peer media connection interrupted; reconnecting…");
     }else if(st==="connected"){
       entry.restarting=false;
+      entry.restartCount=0;
+      if(entry.restartTimer&&typeof clearTimeout==="function"){clearTimeout(entry.restartTimer);entry.restartTimer=0}
     }else if(st==="closed"){
       closePeer(remoteId);
     }
@@ -1534,7 +1544,8 @@ const joinMedia=()=>mediaReady||Promise.resolve();
 const rtc=createMeetRtc({meetCall,getCode:()=>code,getPeerId:()=>S.peerId,onChange:()=>{S.st=rtc.getLocalStream();S.sp=rtc.getActiveSpeaker();if(document.body.contains(o))draw()},onErr:m=>{S.err=m;if(document.body.contains(o))draw()},onNote:m=>{S.note=m;if(document.body.contains(o))draw()}});
 const applyPoll=async d=>{if(Array.isArray(d.participants)){S.peers=d.participants;await rtc.syncPeers(S.peers)}for(const m of (d.messages||[])){if(!m||typeof m!="object")continue;if(m.type=="chat")S.msg.push([m.name||"Trader",m.text||""]);else if(m.type=="peer-joined"&&m.peer&&m.peer.peerId){if(!S.peers.some(x=>x&&x.peerId==m.peer.peerId))S.peers.push(m.peer);await rtc.syncPeers(S.peers)}else if(m.type=="peer-left"&&m.peerId){S.peers=S.peers.filter(x=>x&&x.peerId!=m.peerId);rtc.closePeer(m.peerId)}else if(m.type=="presence"&&m.peer&&m.peer.peerId){const idx=S.peers.findIndex(x=>x&&x.peerId==m.peer.peerId);if(idx>=0)S.peers[idx]=m.peer;else S.peers.push(m.peer)}else if(m.type=="offer"||m.type=="answer"||m.type=="ice"){await rtc.handleSignal(m)}else if(m.type=="mute-request"){S.mic=0;rtc.setMicEnabled(false);S.note="The host asked everyone to mute.";syncPresence()}else if(m.type=="unmute-request"){S.note="The host asked you to unmute your microphone."}else if(m.type=="ended"){S.locked=1;S.err="This meeting has ended.";stop(true);return}else if(m.type=="removed"){S.locked=1;S.err="You were removed from this meeting.";stop(true);return}}};
 const roomSig=()=>JSON.stringify({jd:S.jd,locked:S.locked,mic:S.mic,cam:S.cam,hand:S.hand,pr:S.pr,hsp:S.hideSharePrev,au:S.needAudioUnlock,pn:S.pn,more:S.more,set:S.set,cl:S.confirmLeave,spk:S.spk,cc:S.cc,nc:S.nc,noVid:S.noVid,otg:S.otg,role:S.role,sp:S.sp,err:S.err,note:S.note,msgLen:S.msg.length,peers:S.peers.map(p=>p?[p.peerId,p.name,p.role,p.mic,p.cam,p.hand,p.sharing]:null),rTracks:[...rtc.getRemoteStreams().entries()].map(([id,st])=>[id,!!(st&&typeof st.getVideoTracks==="function"&&st.getVideoTracks().some(t=>t.readyState!=="ended"&&t.enabled!==false))])});
-const pollOnce=async()=>{if(!S.peerId||!code)return;try{const{r,d}=await meetCall("poll",{code,peerId:S.peerId});if(r.status==401||r.status==403){S.err=meetError(r.status,d);stop(true);return}if(r.status==404||r.status==410||(d&&["not_found","ended","cancelled","expired"].includes(d.error))){S.locked=1;S.err=meetError(r.status,d);stop(true);return}if(!r.ok||!d.ok){const ne=meetError(r.status,d);if(S.err!==ne){S.err=ne;draw()}return}S.reconn=0;const clearedErr=S.err&&S.err.indexOf("Could not connect")===0?"":S.err;const errChanged=S.err!==clearedErr;if(errChanged)S.err=clearedErr;const prevSig=roomSig();await applyPoll(d);if((errChanged||roomSig()!==prevSig)&&document.body.contains(o))draw()}catch(e){S.reconn++;if(S.err!=="Could not connect to the meeting."){S.err="Could not connect to the meeting.";if(document.body.contains(o))draw()}}};
+let rejoining=false,rejoinCount=0;
+const pollOnce=async()=>{if(!S.peerId||!code||rejoining)return;try{const{r,d}=await meetCall("poll",{code,peerId:S.peerId});if(d&&d.error==="peer_replaced"){S.locked=1;S.err=d.message||"You joined this meeting from another tab or device.";stop(true);return}if(d&&d.error==="peer_expired"){if(rejoinCount>=3){S.locked=1;S.err="Your meeting connection expired. Please rejoin.";stop(true);return}rejoining=true;rejoinCount+=1;S.note="Reconnecting to meeting…";if(document.body.contains(o))draw();try{const{r:jr,d:jd}=await meetCall("join",{code});if(!jr.ok||!jd.ok||!jd.peerId){S.err=meetError(jr.status,jd);stop(true);return}for(const id of [...rtc.getPcMap().keys()])rtc.closePeer(id);S.peerId=jd.peerId;S.role=jd.role==="host"?"host":"participant";S.peers=Array.isArray(jd.participants)?jd.participants:[];if(jd.iceServers)rtc.setIce(jd.iceServers);await rtc.syncPeers(S.peers);syncPresence();S.err="";S.note="Reconnected to meeting.";if(document.body.contains(o))draw()}finally{rejoining=false}return}if(r.status==401||r.status==403){S.err=meetError(r.status,d);stop(true);return}if(r.status==404||r.status==410||(d&&["not_found","ended","cancelled","expired"].includes(d.error))){S.locked=1;S.err=meetError(r.status,d);stop(true);return}if(!r.ok||!d.ok){const ne=meetError(r.status,d);if(S.err!==ne){S.err=ne;draw()}return}S.reconn=0;rejoinCount=0;const clearedErr=S.err&&S.err.indexOf("Could not connect")===0?"":S.err;const errChanged=S.err!==clearedErr;if(errChanged)S.err=clearedErr;const prevSig=roomSig();await applyPoll(d);if((errChanged||roomSig()!==prevSig)&&document.body.contains(o))draw()}catch(e){S.reconn++;if(S.err!=="Could not connect to the meeting."){S.err="Could not connect to the meeting.";if(document.body.contains(o))draw()}}};
 const leaveMeet=()=>{const peerId=S.peerId;S.peerId="";if(S.poll){clearInterval(S.poll);S.poll=0}if(peerId&&code)fetch("/api/meet-signaling?action=leave",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify({code,peerId})}).catch(()=>{})};
 const stop=(keep)=>{leaveMeet();rtc.closeAll();S.st=null;S.pr=0;T.forEach(clearInterval);if(window._meetLeave===leaveMeet)window._meetLeave=null;if(keep){S.jd=0;draw();return}document.body.classList.remove("room-active");o.remove()};
 window._meetLeave=()=>stop();

@@ -92,7 +92,7 @@ async function participants(code) {
     for (let i = 0; i < all.length; i += 2) {
       try {
         const peer = JSON.parse(all[i + 1]);
-        if (now - (peer.ts || 0) < 20000) list.push(peer);
+        if (now - (peer.ts || 0) < 60000) list.push(peer);
         else await kv(["HDEL", presenceKey(code), all[i]]);
       } catch { /* ignore malformed presence */ }
     }
@@ -257,8 +257,19 @@ async function requireOwnedPeer(req, res, code, claimedPeerId) {
     return null;
   }
   const peer = await loadPeer(code, claimedPeerId);
-  if (!peer || peer.userId !== access.user.id) {
+  if (peer && peer.userId !== access.user.id) {
     fail(res, 403, "forbidden", "That meeting peer does not belong to you.");
+    return null;
+  }
+  if (!peer) {
+    const evictedKey = claimedPeerId ? `nt:meet:evicted:${code}:${claimedPeerId}` : "";
+    const evicted = evictedKey ? await kv(["GET", evictedKey]) : null;
+    if (evicted) {
+      await kv(["DEL", evictedKey]);
+      fail(res, 409, "peer_replaced", "You joined this meeting from another tab or device.");
+      return null;
+    }
+    fail(res, 410, "peer_expired", "Your meeting connection expired while idle. Reconnecting…");
     return null;
   }
   return { ...access, peer };
@@ -446,6 +457,7 @@ export default async function handler(req, res) {
                 if (p && p.userId === user.id && p.peerId) {
                   evictedIds.push(p.peerId);
                   await kv(["HDEL", presenceKey(code), p.peerId]);
+                  await kv(["SET", `nt:meet:evicted:${code}:${p.peerId}`, "1", "EX", 120]);
                 }
               } catch { /* ignore */ }
             }
