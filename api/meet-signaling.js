@@ -139,8 +139,11 @@ async function deliver(code, to, message) {
   await kv(["EXPIRE", mailboxKey(code, to), 300]);
 }
 
-function iceServers() {
-  const servers = [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }];
+const DEFAULT_STUN_URLS = ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"];
+let iceCache = null;
+
+function staticIceServers() {
+  const servers = [{ urls: [...DEFAULT_STUN_URLS] }];
   const turnUrls = (process.env.TURN_URLS || "").split(",").map((u) => u.trim()).filter(Boolean);
   if (turnUrls.length) {
     const turn = { urls: turnUrls };
@@ -149,6 +152,67 @@ function iceServers() {
     servers.push(turn);
   }
   return servers;
+}
+
+function isValidIceUrl(u) {
+  return typeof u === "string" && /^(stuns?|turns?):[^\s]+$/i.test(u.trim());
+}
+
+function sanitizeIceServers(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    let urls = null;
+    if (typeof item.urls === "string" && isValidIceUrl(item.urls)) {
+      urls = item.urls.trim();
+    } else if (Array.isArray(item.urls)) {
+      const valid = item.urls.filter((u) => isValidIceUrl(u)).map((u) => u.trim());
+      if (valid.length) urls = valid;
+    }
+    if (!urls) continue;
+    const entry = { urls };
+    if (typeof item.username === "string" && item.username) entry.username = item.username;
+    if (typeof item.credential === "string" && item.credential) entry.credential = item.credential;
+    out.push(entry);
+  }
+  return out;
+}
+
+async function fetchMeteredIceServers() {
+  const appName = String(process.env.METERED_APP_NAME || "").trim();
+  const apiKey = String(process.env.METERED_TURN_API_KEY || "").trim();
+  if (!appName || !apiKey || !/^[a-z0-9-]+$/i.test(appName)) return [];
+  const cacheKey = `${appName}\0${apiKey}`;
+  if (iceCache && iceCache.cacheKey === cacheKey && Date.now() < iceCache.expiresAt) {
+    return iceCache.servers;
+  }
+  const timeoutMs = Math.max(200, Number(process.env.METERED_TURN_TIMEOUT_MS || 2500));
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const resp = await fetch(
+      `https://${appName}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(apiKey)}`,
+      { method: "GET", signal: ac.signal },
+    );
+    if (!resp || !resp.ok) return [];
+    const raw = await resp.json().catch(() => null);
+    const clean = sanitizeIceServers(raw);
+    if (!clean.length) return [];
+    iceCache = { cacheKey, expiresAt: Date.now() + 60000, servers: clean };
+    return clean;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function getIceServers() {
+  const base = staticIceServers();
+  const metered = await fetchMeteredIceServers();
+  if (!metered.length) return base;
+  return [base[0], ...metered, ...base.slice(1)];
 }
 
 function fail(res, status, error, message) {
@@ -291,15 +355,6 @@ export default async function handler(req, res) {
         : `Set ${missing.join(", ")} for polling signaling, or host the FastAPI WebSocket signaling server and set VITE_SIGNALING_URL.`,
     });
   }
-  if (action === "ice-config") {
-    try {
-      const user = await currentUser(req);
-      if (!user) return fail(res, 401, "unauthorized", "Please sign in to continue.");
-      return res.status(200).json({ ok: true, provider: "nobody-meet", iceServers: iceServers() });
-    } catch {
-      return fail(res, 502, "meet_request_failed", "Nobody Meet signaling could not reach its store. Please try again.");
-    }
-  }
   if (missing.length) {
     return res.status(503).json({
       ok: false, error: "not_configured", missing,
@@ -308,6 +363,17 @@ export default async function handler(req, res) {
   }
 
   try {
+    if (action === "ice-config") {
+      const user = await currentUser(req);
+      if (!user) return fail(res, 401, "unauthorized", "Please sign in to continue.");
+      const code = String(req.query?.code || "").toLowerCase();
+      if (!code) return fail(res, 400, "missing_code", "Meeting code is required.");
+      const access = await requireMeetingAccess(req, res, code);
+      if (!access) return;
+      const banned = await kv(["GET", `nt:meet:banned:${code}:${access.user.id}`]);
+      if (banned) return fail(res, 403, "removed", "You were removed from this meeting.");
+      return res.status(200).json({ ok: true, provider: "nobody-meet", iceServers: await getIceServers() });
+    }
     if (req.method === "POST" && action === "create-meeting") {
       const user = await currentUser(req);
       if (!user) return fail(res, 401, "unauthorized", "Sign in to schedule a Nobody Meet session.");
@@ -479,9 +545,10 @@ export default async function handler(req, res) {
             }
             await deliver(code, other.peerId, { type: "peer-joined", peer: publicPeer(peer) });
           }
+          const iceServers = await getIceServers();
           return res.status(200).json({
             ok: true, type: "welcome", code, peerId: peer.peerId, role,
-            participants: existing, meeting, iceServers: iceServers(),
+            participants: existing, meeting, iceServers,
           });
         }, { attempts: 20, ttlSec: 5 });
       } catch (err) {

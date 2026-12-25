@@ -8,6 +8,7 @@ function assert(condition, message) {
 }
 
 const store = new Map();
+const sets = new Map();
 const realFetch = globalThis.fetch;
 
 globalThis.fetch = async (url, options = {}) => {
@@ -17,14 +18,19 @@ globalThis.fetch = async (url, options = {}) => {
   const [op, key, a] = command;
   let result = null;
   if (op === "GET") result = store.has(key) ? store.get(key) : null;
-  if (op === "SET") { store.set(key, a); result = "OK"; }
+  if (op === "SET") { if (command.includes("NX") && store.has(key)) { result = null; } else { store.set(key, a); result = "OK"; } }
+  if (op === "DEL") { store.delete(key); sets.delete(key); result = 1; }
+  if (op === "EVAL" && String(command[1]).includes("redis.call('GET'")) {
+    result = store.get(command[3]) === command[4] ? (store.delete(command[3]), 1) : 0;
+  }
   if (op === "INCR") {
     const next = Number(store.get(key) || 0) + 1;
     store.set(key, String(next));
     result = next;
   }
   if (op === "EXPIRE") result = 1;
-  if (op === "SADD") result = 1;
+  if (op === "SADD") { const s = sets.get(key) || new Set(); s.add(a); sets.set(key, s); result = 1; }
+  if (op === "SMEMBERS") result = Array.from(sets.get(key) || []);
   return { ok: true, status: 200, json: async () => ({ result }) };
 };
 
@@ -93,9 +99,9 @@ async function call(server, path, options = {}) {
 }
 
 const sessionsServer = serve(sessionsHandler, () => ({ kind: "list" }));
-const meetServer = serve(meetHandler, (req) => ({
-  action: new URL(req.url, "http://127.0.0.1").searchParams.get("action"),
-}));
+const meetServer = serve(meetHandler, (req) =>
+  Object.fromEntries(new URL(req.url, "http://127.0.0.1").searchParams.entries()),
+);
 await new Promise((resolve) => sessionsServer.listen(0, resolve));
 await new Promise((resolve) => meetServer.listen(0, resolve));
 
@@ -123,10 +129,10 @@ assert(!lockedRight.text.includes("correct-admin-key"), "admin key leaked");
 
 const iceAnon = await call(meetServer, "/api/meet-signaling?action=ice-config");
 assert(iceAnon.status === 401, iceAnon.text);
-const iceAuth = await call(meetServer, "/api/meet-signaling?action=ice-config", {
+const iceMissingCode = await call(meetServer, "/api/meet-signaling?action=ice-config", {
   headers: { cookie: cookieFor(student) },
 });
-assert(iceAuth.status === 200, iceAuth.text);
+assert(iceMissingCode.status === 400, iceMissingCode.text);
 
 const createAnon = await call(meetServer, "/api/meet-signaling?action=create-meeting", {
   method: "POST", headers: { "content-type": "application/json" },
@@ -135,19 +141,42 @@ const createAnon = await call(meetServer, "/api/meet-signaling?action=create-mee
 assert(createAnon.status === 401, createAnon.text);
 const createStudent = await call(meetServer, "/api/meet-signaling?action=create-meeting", {
   method: "POST",
-  headers: { "content-type": "application/json", cookie: cookieFor(student) },
+  headers: {
+    "content-type": "application/json",
+    origin: `http://127.0.0.1:${meetServer.address().port}`,
+    cookie: cookieFor(student),
+  },
   body: JSON.stringify({ title: "London" }),
 });
-assert(createStudent.status === 403, createStudent.text);
+assert(createStudent.status === 403 && createStudent.json?.error !== "csrf_rejected", createStudent.text);
 
 async function createAs(user) {
   return call(meetServer, "/api/meet-signaling?action=create-meeting", {
     method: "POST",
-    headers: { "content-type": "application/json", cookie: cookieFor(user) },
+    headers: {
+      "content-type": "application/json",
+      origin: `http://127.0.0.1:${meetServer.address().port}`,
+      cookie: cookieFor(user),
+    },
     body: JSON.stringify({ title: "London" }),
   });
 }
-assert((await createAs(mentor)).status === 201, "mentor create failed");
+const mCreated = await createAs(mentor);
+assert(mCreated.status === 201, `mentor create failed: ${mCreated.status} ${mCreated.text}`);
+const mCode = mCreated.json.meeting.code;
+const iceUnreserved = await call(meetServer, `/api/meet-signaling?action=ice-config&code=${encodeURIComponent(mCode)}`, {
+  headers: { cookie: cookieFor(student) },
+});
+assert(iceUnreserved.status === 403, iceUnreserved.text);
+const iceMentor = await call(meetServer, `/api/meet-signaling?action=ice-config&code=${encodeURIComponent(mCode)}`, {
+  headers: { cookie: cookieFor(mentor) },
+});
+assert(iceMentor.status === 200 && Array.isArray(iceMentor.json?.iceServers), iceMentor.text);
+store.set(`nt:meet:banned:${mCode}:${student.id}`, "1");
+const iceBanned = await call(meetServer, `/api/meet-signaling?action=ice-config&code=${encodeURIComponent(mCode)}`, {
+  headers: { cookie: cookieFor(student) },
+});
+assert(iceBanned.status === 403, iceBanned.text);
 assert((await createAs(mentor)).status === 201, "mentor second create failed");
 const mentorLimited = await createAs(mentor);
 assert(mentorLimited.status === 429, mentorLimited.text);
