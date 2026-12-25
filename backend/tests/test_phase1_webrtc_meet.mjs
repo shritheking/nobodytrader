@@ -274,8 +274,8 @@ const peerB = makePeer("peer-b", {
 const mediaA = await peerA.rtc.acquireMedia(true, true);
 assert(mediaA.mic && mediaA.cam && !mediaA.error, "Test 1 failed: peerA did not acquire mic+cam");
 assert(
-  getUserMediaCallsA[0].audio === true && getUserMediaCallsA[0].video === true,
-  "Test 1 failed: getUserMedia was not called with {audio:true, video:true}"
+  Boolean(getUserMediaCallsA[0]?.audio) && Boolean(getUserMediaCallsA[0]?.video),
+  "Test 1 failed: getUserMedia was not called with audio and video constraints"
 );
 const mediaB = await peerB.rtc.acquireMedia(true, true);
 assert(mediaB.mic && mediaB.cam, "Test 1 failed: peerB did not acquire mic+cam");

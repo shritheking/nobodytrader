@@ -599,15 +599,31 @@ body.room-active header,body.room-active #tk,body.room-active main,body.room-act
 .gm-pill-btn{background:#a8c7fa!important;color:#062e6f!important;border-radius:999px!important;font-weight:600!important;padding:11px 22px!important;border:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px}
 .gm-pill-btn:hover{background:#bdd6fb!important}
 @media(max-width:800px){.lob{grid-template-columns:1fr!important;padding:18px!important;gap:16px;width:calc(100% - 24px)!important}}
-.gm-top{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;gap:10px;flex:none}
-.gm-cir{width:42px;height:42px;border-radius:50%;border:0;background:#28292c;color:#e3e3e3;display:grid;place-items:center;cursor:pointer;flex:none}
+.gm-top{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;gap:10px;flex:none}
+.gm-cir{width:40px;height:40px;border-radius:50%;border:0;background:#28292c;color:#e3e3e3;display:grid;place-items:center;cursor:pointer;flex:none}
 .gm-cir:hover{background:#35373b}
 .gm-cir svg,.gm-btn svg,.gm-act svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:none}
-.gm-status-pill{background:#1e1f22;border:1px solid #3c4043;border-radius:999px;padding:8px 16px;font-size:13px;font-weight:500;color:#e3e3e3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:62vw}
-.gm-body{flex:1;min-height:0;display:flex;gap:12px;padding:0 14px;position:relative;overflow:hidden}
-.gm-stage{flex:1;min-width:0;min-height:0;display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));grid-auto-rows:minmax(120px,1fr);overflow:auto}
-@media(min-width:801px){.gm-stage{grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-rows:minmax(160px,1fr);max-width:1360px;margin:0 auto;width:100%;height:100%}.gm-tile.host{grid-column:span 2}}
-@media(max-width:600px){.gm-stage{grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:auto;align-content:start}.gm-tile{min-height:130px!important;aspect-ratio:4/3}.gm-tile.host{grid-column:1/-1;min-height:180px!important;aspect-ratio:16/9}}
+.gm-status-pill{background:#1e1f22;border:1px solid #3c4043;border-radius:999px;padding:7px 14px;font-size:13px;font-weight:500;color:#e3e3e3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:62vw}
+.gm-body{flex:1;min-height:0;display:flex;gap:12px;padding:0 12px;position:relative;overflow:hidden}
+.gm-stage{flex:1;min-width:0;min-height:0;display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));grid-auto-rows:minmax(140px,1fr);overflow-y:auto;overflow-x:hidden;align-content:center;padding-bottom:4px}
+@media(min-width:801px){
+  .gm-stage{max-width:1360px;margin:0 auto;width:100%;height:100%;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+  .gm-stage[data-count="2"]:not([data-sharing="1"]){grid-template-columns:repeat(2,minmax(0,1fr));align-content:center}
+  .gm-stage[data-count="2"]:not([data-sharing="1"]) .gm-tile{aspect-ratio:16/10;max-height:68dvh;width:100%}
+  .gm-stage[data-sharing="1"]{align-content:start;grid-auto-rows:auto}
+  .gm-stage[data-sharing="1"] .gm-tile{min-height:130px;max-height:190px;aspect-ratio:16/10}
+}
+@media(max-width:600px){
+  .gm-top{padding:8px 10px;gap:8px}
+  .gm-cir{width:38px;height:38px}
+  .gm-status-pill{padding:6px 11px;font-size:12px;max-width:58vw}
+  .gm-body{padding:0 8px}
+  .gm-stage{grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:auto;align-content:start;gap:8px}
+  .gm-stage[data-count="2"]:not([data-sharing="1"]){grid-template-columns:1fr;align-content:stretch;grid-auto-rows:minmax(0,1fr)}
+  .gm-stage[data-count="2"]:not([data-sharing="1"]) .gm-tile{min-height:0!important;height:100%;aspect-ratio:auto}
+  .gm-tile{min-height:128px!important;aspect-ratio:4/3}
+  .gm-stage[data-sharing="1"] .gm-tile.host{grid-column:1/-1;aspect-ratio:16/9}
+}
 .gm-wait{position:absolute;top:10px;left:10px;z-index:2;background:rgba(15,23,42,.78);color:#e2e8f0;border:1px solid rgba(148,163,184,.35);border-radius:999px;padding:3px 9px;font-size:11px;font-weight:500}
 .gm-tile{position:relative;background:#202124;border:2px solid transparent;border-radius:16px;overflow:hidden;display:grid;place-items:center}
 .gm-tile.host{background:#24262a;border-color:#8ab4f844}
@@ -643,7 +659,7 @@ body.room-active header,body.room-active #tk,body.room-active main,body.room-act
 .gm-btn.on{background:#a8c7fa;color:#062e6f}
 .gm-btn.end{background:#ea4335;color:#fff;width:54px;border-radius:24px}
 .gm-sep{width:1px;height:26px;background:#444746;margin:0 2px}
-@media(max-width:480px){.gm-dock{gap:8px;padding:8px 10px}.gm-btn{width:42px;height:42px}.gm-btn.end{width:48px}}
+@media(max-width:480px){.gm-dock{gap:8px;padding:7px 10px}.gm-btn{width:44px;height:44px}.gm-btn.end{width:50px}}
 .gm-sheet-bk{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:2147483300;display:flex;align-items:flex-end;justify-content:center}
 .gm-sheet{width:100%;max-width:480px;background:#28292c;border-radius:24px 24px 0 0;padding:10px 16px calc(20px + env(safe-area-inset-bottom,0px));color:#e3e3e3;display:grid;gap:10px;max-height:82dvh;overflow-y:auto}
 @media(min-width:801px){.gm-sheet-bk{align-items:center}.gm-sheet{border-radius:24px;max-width:440px}}
@@ -1167,6 +1183,26 @@ let iceServers=[{urls:["stun:stun.l.google.com:19302","stun:stun1.l.google.com:1
 const setIce=list=>{if(Array.isArray(list)&&list.length)iceServers=list};
 const getLocalTrack=kind=>localStream?(kind==="video"?localStream.getVideoTracks()[0]||null:localStream.getAudioTracks()[0]||null):null;
 const getOutgoingVideoTrack=()=>(screenStream&&screenStream.getVideoTracks()[0])||getLocalTrack("video");
+const tuneSender=(sender,kind,isScreen)=>{
+  if(!sender||typeof sender.getParameters!=="function"||typeof sender.setParameters!=="function")return;
+  try{
+    if(sender.track&&"contentHint" in sender.track){
+      sender.track.contentHint=kind==="video"?(isScreen?"detail":"motion"):"speech";
+    }
+    const p=sender.getParameters();
+    if(!p||!Array.isArray(p.encodings)||!p.encodings.length)return;
+    const isMob=typeof window!=="undefined"&&window.innerWidth<=800;
+    if(kind==="audio"){
+      p.encodings[0].priority="high";
+      p.encodings[0].networkPriority="high";
+    }else if(kind==="video"){
+      p.degradationPreference=isScreen?"maintain-resolution":"maintain-framerate";
+      p.encodings[0].maxBitrate=isScreen?1500000:isMob?500000:1000000;
+      p.encodings[0].maxFramerate=isScreen?15:isMob?20:24;
+    }
+    sender.setParameters(p).catch(()=>{});
+  }catch(e){}
+};
 const replaceVideoTrack=async track=>{
   for(const [remoteId,entry] of pcMap.entries()){
     const pc=entry.pc;if(!pc||pc.connectionState==="closed")continue;
@@ -1183,6 +1219,7 @@ const replaceVideoTrack=async track=>{
       try{
         await vSender.replaceTrack(track||null);
         vSender._kind="video";
+        if(track)tuneSender(vSender,"video",!!screenStream);
         if(track&&vTrans&&(vTrans.direction==="recvonly"||vTrans.direction==="inactive")){
           vTrans.direction="sendrecv";
           needOffer=true;
@@ -1191,7 +1228,7 @@ const replaceVideoTrack=async track=>{
     }else if(track&&typeof pc.addTrack==="function"){
       try{
         const s=pc.addTrack(track,screenStream||localStream||new MediaStream([track]));
-        if(s)s._kind="video";
+        if(s){s._kind="video";tuneSender(s,"video",!!screenStream)}
         needOffer=true;
       }catch(e){}
     }
@@ -1252,9 +1289,9 @@ const ensurePeer=async(remoteId,shouldOffer)=>{
   const entry={pc,pendingIce:[],offered:false,restarting:false,restartCount:0,restartTimer:0,closed:false,state:"new"};
   pcMap.set(remoteId,entry);
   const aTrack=getLocalTrack("audio"),vTrack=getOutgoingVideoTrack();
-  if(aTrack&&typeof pc.addTrack==="function"){try{const s=pc.addTrack(aTrack,localStream);if(s)s._kind="audio"}catch(e){}}
+  if(aTrack&&typeof pc.addTrack==="function"){try{const s=pc.addTrack(aTrack,localStream);if(s){s._kind="audio";tuneSender(s,"audio",false)}}catch(e){}}
   else if(typeof pc.addTransceiver==="function"){try{const t=pc.addTransceiver("audio",{direction:"recvonly"});if(t&&t.sender)t.sender._kind="audio"}catch(e){}}
-  if(vTrack&&typeof pc.addTrack==="function"){try{const s=pc.addTrack(vTrack,screenStream||localStream);if(s)s._kind="video"}catch(e){}}
+  if(vTrack&&typeof pc.addTrack==="function"){try{const s=pc.addTrack(vTrack,screenStream||localStream);if(s){s._kind="video";tuneSender(s,"video",!!screenStream)}}catch(e){}}
   else if(typeof pc.addTransceiver==="function"){try{const t=pc.addTransceiver("video",{direction:"recvonly"});if(t&&t.sender)t.sender._kind="video"}catch(e){}}
   pc.onicecandidate=ev=>{
     if(ev&&ev.candidate&&getPeerId()){
@@ -1299,6 +1336,8 @@ const ensurePeer=async(remoteId,shouldOffer)=>{
       entry.restarting=false;
       entry.restartCount=0;
       if(entry.restartTimer&&typeof clearTimeout==="function"){clearTimeout(entry.restartTimer);entry.restartTimer=0}
+      const anyBad=[...pcMap.values()].some(e=>e!==entry&&(e.state==="failed"||e.state==="disconnected"));
+      if(!anyBad)onNote("");
     }else if(st==="closed"){
       closePeer(remoteId);
     }
@@ -1362,7 +1401,16 @@ const acquireMedia=async(wantAudio=true,wantVideo=true)=>{
     s.getTracks().forEach(t=>{t.onended=()=>{onNote(`${t.kind==="audio"?"Microphone":"Camera"} disconnected.`);onChange()}});
   };
   try{
-    const s=await md.getUserMedia({audio:wantAudio,video:wantVideo});
+    const isMob=typeof window!=="undefined"&&window.innerWidth<=800;
+    const constraints={
+      audio:wantAudio?{echoCancellation:true,noiseSuppression:true,autoGainControl:true}:false,
+      video:wantVideo?{width:{ideal:isMob?640:960,max:1280},height:{ideal:isMob?360:540,max:720},frameRate:{ideal:isMob?20:24,max:30}}:false
+    };
+    let s;
+    try{s=await md.getUserMedia(constraints)}catch(ce){
+      if(ce&&(ce.name==="OverconstrainedError"||ce.name==="ConstraintNotSatisfiedError"))s=await md.getUserMedia({audio:wantAudio,video:wantVideo});
+      else throw ce;
+    }
     localStream=s;bindEnded(s);
     return{stream:s,mic:s.getAudioTracks().length>0,cam:s.getVideoTracks().length>0,error:""};
   }catch(e){
@@ -1546,7 +1594,7 @@ window._createMeetRtc=createMeetRtc;
 function room(code,title){const CU=U&&U.name?U:{name:"Trader",email:""};code=String(code||"").trim().toLowerCase();title=String(title||"Live session");
 document.body.classList.add("room-active");
 const o=document.createElement("div");o.className="room";document.body.appendChild(o);
-const S={mic:0,cam:0,hand:0,pr:0,hideSharePrev:0,needAudioUnlock:0,pn:"",more:0,set:0,confirmLeave:0,spk:1,cc:0,nc:1,noVid:0,otg:0,st:null,jd:0,locked:0,sp:null,t:Date.now(),msg:[],peers:[],peerId:"",role:"",err:"",note:"",chatDraft:"",busy:0,reconn:0,iceDiag:null,rtcDiag:[]},T=[];
+const S={mic:0,cam:0,hand:0,pr:0,hideSharePrev:0,needAudioUnlock:0,showDiag:0,pn:"",more:0,set:0,confirmLeave:0,spk:1,cc:0,nc:1,noVid:0,otg:0,st:null,jd:0,locked:0,sp:null,t:Date.now(),msg:[],peers:[],peerId:"",role:"",err:"",note:"",chatDraft:"",busy:0,reconn:0,iceDiag:null,rtcDiag:[]},T=[];
 const lastParts={b:"",hb:"",side:"",dock:"",ov:""};
 const hasLiveVideo=st=>!!(st&&typeof st.getVideoTracks==="function"&&st.getVideoTracks().some(t=>t&&t.readyState!=="ended"));
 const tryPlay=(el,isAudio)=>{
@@ -1575,16 +1623,16 @@ const diagLine=()=>{
   const rtcTxt=rd?` · PC:${rd.connectionState}/${rd.iceConnectionState} · ${rd.localCandidateType||"-"}→${rd.remoteCandidateType||"-"} · relay:${rd.relaySelected?"yes":"no"} · vid:${rd.framesEncoded}/${rd.framesDecoded} · aud:${rd.audioPacketsSent}/${rd.audioPacketsReceived}`:"";
   return `${iceTxt}${rtcTxt}`;
 };
-const banner=()=>{const showDiag=S.jd&&((S.note&&S.note.indexOf("Peer media connection")===0)||(S.rtcDiag&&S.rtcDiag.some(r=>r.connectionState==="failed"||r.iceConnectionState==="failed")));return `${S.err?`<div class="meet-err" role="alert" style="margin:0 0 12px;padding:10px 12px;border-radius:10px;background:rgba(234,67,53,.12);border:1px solid rgba(185,28,28,.45);color:#b91c1c;font-size:13px">${esc(S.err)}</div>`:""}${S.note?`<div class="meet-note" role="status" style="margin:0 0 12px;padding:10px 12px;border-radius:10px;background:rgba(22,163,74,.12);border:1px solid rgba(21,128,61,.4);color:#166534;font-size:13px">${esc(S.note)}</div>`:""}${showDiag?`<div class="meet-diag" style="margin:0 0 12px;padding:8px 12px;border-radius:10px;background:rgba(15,23,42,.72);border:1px solid #3c4043;color:#cbd5e1;font-size:11.5px;font-family:monospace">${esc(diagLine())}</div>`:""}${S.needAudioUnlock?`<div class="meet-audio-unlock" role="status" style="margin:0 0 12px;padding:10px 12px;border-radius:10px;background:rgba(245,158,11,.16);border:1px solid rgba(217,119,6,.5);color:#fde68a;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:10px"><span>Browser blocked automatic audio playback.</span><button type="button" class="btn" data-a="unlockAudio" style="background:#f59e0b;color:#111;padding:6px 12px;min-height:32px;font-size:12px">Tap to enable audio</button></div>`:""}`};
+const banner=()=>{const showDiag=S.jd&&((S.note&&S.note.indexOf("Peer media connection")===0)||(S.rtcDiag&&S.rtcDiag.some(r=>r.connectionState==="failed"||r.iceConnectionState==="failed")));return `${S.err?`<div class="meet-err" role="alert" style="margin:0 0 8px;padding:9px 12px;border-radius:10px;background:rgba(234,67,53,.12);border:1px solid rgba(185,28,28,.45);color:#fca5a5;font-size:13px">${esc(S.err)}</div>`:""}${S.note?`<div class="meet-note" role="status" style="margin:0 0 8px;padding:9px 12px;border-radius:10px;background:rgba(22,163,74,.14);border:1px solid rgba(21,128,61,.45);color:#bbf7d0;font-size:13px">${esc(S.note)}</div>`:""}${showDiag?`<div style="margin:0 0 8px"><button type="button" class="btn g" data-a="toggleDiag" style="padding:4px 10px;min-height:28px;font-size:11.5px;border-radius:999px">${S.showDiag?"Hide connection diagnostics ▴":"Connection diagnostics ▾"}</button>${S.showDiag?`<div class="meet-diag" style="margin-top:6px;padding:8px 12px;border-radius:10px;background:rgba(15,23,42,.78);border:1px solid #3c4043;color:#cbd5e1;font-size:11.5px;font-family:monospace;word-break:break-word">${esc(diagLine())}</div>`:""}</div>`:""}${S.needAudioUnlock?`<div class="meet-audio-unlock" role="status" style="margin:0 0 8px;padding:9px 12px;border-radius:10px;background:rgba(245,158,11,.16);border:1px solid rgba(217,119,6,.5);color:#fde68a;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:10px"><span>Browser blocked automatic audio playback.</span><button type="button" class="btn" data-a="unlockAudio" style="background:#f59e0b;color:#111;padding:6px 12px;min-height:32px;font-size:12px">Tap to enable audio</button></div>`:""}`};
 const hostBar=()=>S.role==="host"?`<div class="meet-host" data-host="1" style="display:flex;gap:8px;flex-wrap:wrap;margin:0 0 10px"><button type="button" class="btn g" data-a="muteAll">Mute All</button><button type="button" class="btn" data-a="endMeet" style="background:#ea4335">End Meeting</button></div>`:"";
 const meetCall=async(action,payload)=>{const r=await fetch(`/api/meet-signaling?action=${encodeURIComponent(action)}`,{method:"POST",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload||{})});const d=await r.json().catch(()=>({}));return{r,d}};
 const meetError=(status,d)=>{if(status==401)return"Please sign in to join this meeting.";if(d&&d.error=="removed")return"You were removed from this meeting.";if(status==403)return(d&&d.message)||"Reservation or mentor/admin access required.";if(d&&d.error=="cancelled")return"This meeting has been cancelled.";if(d&&d.error=="ended")return"This meeting has ended.";if(d&&d.error=="expired")return"This meeting has expired.";if(status==410)return(d&&d.message)||"This meeting is no longer available.";return(d&&(d.message||d.detail||d.error))||"Could not connect to the meeting."};
 const syncPresence=()=>{if(!S.jd||!S.peerId||!code)return;meetCall("presence",{code,peerId:S.peerId,mic:!!S.mic,cam:!!S.cam,hand:!!S.hand,sharing:!!S.pr}).catch(()=>{})};
 let mediaReady=null;
 const joinMedia=()=>mediaReady||Promise.resolve();
-const rtc=createMeetRtc({meetCall,getCode:()=>code,getPeerId:()=>S.peerId,onChange:()=>{S.st=rtc.getLocalStream();S.sp=rtc.getActiveSpeaker();if(document.body.contains(o))draw()},onErr:m=>{S.err=m;if(document.body.contains(o))draw()},onNote:m=>{S.note=m;if(document.body.contains(o))draw()}});
+const rtc=createMeetRtc({meetCall,getCode:()=>code,getPeerId:()=>S.peerId,onChange:()=>{S.st=rtc.getLocalStream();S.sp=rtc.getActiveSpeaker();if(document.body.contains(o))draw()},onErr:m=>{S.err=m;if(document.body.contains(o))draw()},onNote:m=>{if(!m){if(S.note&&S.note.indexOf("Peer media connection")===0){S.note="";if(document.body.contains(o))draw()}return}S.note=m;if(document.body.contains(o))draw()}});
 const applyPoll=async d=>{if(Array.isArray(d.participants)){S.peers=d.participants;await rtc.syncPeers(S.peers)}for(const m of (d.messages||[])){if(!m||typeof m!="object")continue;if(m.type=="chat")S.msg.push([m.name||"Trader",m.text||""]);else if(m.type=="peer-joined"&&m.peer&&m.peer.peerId){if(!S.peers.some(x=>x&&x.peerId==m.peer.peerId))S.peers.push(m.peer);await rtc.syncPeers(S.peers)}else if(m.type=="peer-left"&&m.peerId){S.peers=S.peers.filter(x=>x&&x.peerId!=m.peerId);rtc.closePeer(m.peerId)}else if(m.type=="presence"&&m.peer&&m.peer.peerId){const idx=S.peers.findIndex(x=>x&&x.peerId==m.peer.peerId);if(idx>=0)S.peers[idx]=m.peer;else S.peers.push(m.peer)}else if(m.type=="offer"||m.type=="answer"||m.type=="ice"){await rtc.handleSignal(m)}else if(m.type=="mute-request"){S.mic=0;rtc.setMicEnabled(false);S.note="The host asked everyone to mute.";syncPresence()}else if(m.type=="unmute-request"){S.note="The host asked you to unmute your microphone."}else if(m.type=="ended"){S.locked=1;S.err="This meeting has ended.";stop(true);return}else if(m.type=="removed"){S.locked=1;S.err="You were removed from this meeting.";stop(true);return}}};
-const roomSig=()=>JSON.stringify({jd:S.jd,locked:S.locked,mic:S.mic,cam:S.cam,hand:S.hand,pr:S.pr,hsp:S.hideSharePrev,au:S.needAudioUnlock,pn:S.pn,more:S.more,set:S.set,cl:S.confirmLeave,spk:S.spk,cc:S.cc,nc:S.nc,noVid:S.noVid,otg:S.otg,role:S.role,sp:S.sp,err:S.err,note:S.note,msgLen:S.msg.length,peers:S.peers.map(p=>p?[p.peerId,p.name,p.role,p.mic,p.cam,p.hand,p.sharing]:null),rTracks:[...rtc.getRemoteStreams().entries()].map(([id,st])=>[id,!!(st&&typeof st.getVideoTracks==="function"&&st.getVideoTracks().some(t=>t.readyState!=="ended"&&t.enabled!==false))])});
+const roomSig=()=>JSON.stringify({jd:S.jd,locked:S.locked,mic:S.mic,cam:S.cam,hand:S.hand,pr:S.pr,hsp:S.hideSharePrev,au:S.needAudioUnlock,sd:S.showDiag,pn:S.pn,more:S.more,set:S.set,cl:S.confirmLeave,spk:S.spk,cc:S.cc,nc:S.nc,noVid:S.noVid,otg:S.otg,role:S.role,sp:S.sp,err:S.err,note:S.note,msgLen:S.msg.length,peers:S.peers.map(p=>p?[p.peerId,p.name,p.role,p.mic,p.cam,p.hand,p.sharing]:null),rTracks:[...rtc.getRemoteStreams().entries()].map(([id,st])=>[id,!!(st&&typeof st.getVideoTracks==="function"&&st.getVideoTracks().some(t=>t.readyState!=="ended"&&t.enabled!==false))])});
 let rejoining=false,rejoinCount=0;
 const pollOnce=async()=>{if(!S.peerId||!code||rejoining)return;try{const{r,d}=await meetCall("poll",{code,peerId:S.peerId});if(d&&d.error==="peer_replaced"){S.locked=1;S.err=d.message||"You joined this meeting from another tab or device.";stop(true);return}if(d&&d.error==="peer_expired"){if(rejoinCount>=3){S.locked=1;S.err="Your meeting connection expired. Please rejoin.";stop(true);return}rejoining=true;rejoinCount+=1;S.note="Reconnecting to meeting…";if(document.body.contains(o))draw();try{const{r:jr,d:jd}=await meetCall("join",{code});if(!jr.ok||!jd.ok||!jd.peerId){S.err=meetError(jr.status,jd);stop(true);return}for(const id of [...rtc.getPcMap().keys()])rtc.closePeer(id);S.peerId=jd.peerId;S.role=jd.role==="host"?"host":"participant";S.peers=Array.isArray(jd.participants)?jd.participants:[];if(jd.iceServers)rtc.setIce(jd.iceServers);if(jd.iceDiag)S.iceDiag=jd.iceDiag;await rtc.syncPeers(S.peers);syncPresence();S.err="";S.note="Reconnected to meeting.";if(document.body.contains(o))draw()}finally{rejoining=false}return}if(r.status==401||r.status==403){S.err=meetError(r.status,d);stop(true);return}if(r.status==404||r.status==410||(d&&["not_found","ended","cancelled","expired"].includes(d.error))){S.locked=1;S.err=meetError(r.status,d);stop(true);return}if(!r.ok||!d.ok){const ne=meetError(r.status,d);if(S.err!==ne){S.err=ne;draw()}return}S.reconn=0;rejoinCount=0;const clearedErr=S.err&&S.err.indexOf("Could not connect")===0?"":S.err;const errChanged=S.err!==clearedErr;if(errChanged)S.err=clearedErr;const prevSig=roomSig();await applyPoll(d);if((errChanged||roomSig()!==prevSig)&&document.body.contains(o))draw();rtc.getStatsSummary().then(rs=>{if(JSON.stringify(rs)!==JSON.stringify(S.rtcDiag)){S.rtcDiag=rs;if(document.body.contains(o)&&(S.set||rs.some(x=>x.connectionState==="failed"||x.iceConnectionState==="failed")))draw()}}).catch(()=>{})}catch(e){S.reconn++;if(S.err!=="Could not connect to the meeting."){S.err="Could not connect to the meeting.";if(document.body.contains(o))draw()}}};
 const leaveMeet=()=>{const peerId=S.peerId;S.peerId="";if(S.poll){clearInterval(S.poll);S.poll=0}if(peerId&&code)fetch("/api/meet-signaling?action=leave",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify({code,peerId})}).catch(()=>{})};
@@ -1687,13 +1735,18 @@ const pipH=(S.pn=="chat"||S.set)?`<div class="gm-pip" data-a="pipBack" title="Re
 const confirmH=S.confirmLeave?`<div class="gm-sheet-bk" style="align-items:center" data-a="stay"><div class="gm-confirm" onclick="event.stopPropagation()"><h3>Leave this call?</h3><p>Are you sure you want to leave the live session?</p><div class="gm-confirm-acts"><button type="button" class="btn g" data-a="stay" style="border-radius:999px">Stay</button><button type="button" class="btn" data-a="leave" style="background:#ea4335;border-radius:999px">Leave call</button></div></div></div>`:"";
 const canShare=rtc.canScreenShare();
 const sheetH=S.more?`<div class="gm-sheet-bk" data-a="more"><div class="gm-sheet" onclick="event.stopPropagation()"><div class="gm-handle"></div><button type="button" class="gm-act ${S.hand?"on":""}" data-a="hand">${RI.hand}<span>${S.hand?"Lower hand":"Raise hand"}</span></button><div class="gm-grid2"><button type="button" class="gm-act ${S.pr?"on":""}" data-a="${canShare?"share":"shareUnsupported"}" ${canShare?"":'aria-disabled="true" style="opacity:.55"'}>${RI.share}<span>${S.pr?"Stop share":canShare?"Share screen":"Share screen (Desktop only)"}</span></button><button type="button" class="gm-act ${S.cc?"on":""}" data-a="cc">${RI.cc}<span>Captions</span></button><button type="button" class="gm-act ${S.otg?"on":""}" data-a="otg"><span>On the go</span></button><button type="button" class="gm-act ${S.spk?"on":""}" data-a="spk">${RI.spk}<span>Speaker</span></button></div><button type="button" class="gm-act left ${S.pn=="chat"?"on":""}" data-a="chat">${RI.chat}<span>In-call chat</span></button><button type="button" class="gm-act left" data-a="set">${RI.set}<span>Settings</span></button><div class="gm-grid2"><button type="button" class="gm-act ${S.pn=="ppl"?"on":""}" data-a="ppl">${RI.ppl}<span>People (${list.length+1})</span></button><button type="button" class="gm-act" data-a="copy"><span>Copy link</span></button></div></div></div>`:"";
-const setH=S.set?`<div class="gm-set"><div class="gm-set-h"><button type="button" class="gm-cir" data-a="set" aria-label="Close settings">✕</button><span>Settings</span></div><div class="gm-set-sec"><h4>Audio</h4><label class="gm-set-row"><span>Noise cancellation<small>Filters out sound from your mic that isn't speech</small></span><input type="checkbox" data-set="nc" ${S.nc?"checked":""}></label></div><div class="gm-set-sec"><h4>Video</h4><label class="gm-set-row"><span>Don't show video in tiles<small>Watch only presentations</small></span><input type="checkbox" data-set="noVid" ${S.noVid?"checked":""}></label></div><div class="gm-set-sec"><h4>General</h4><div class="gm-set-row"><span>Host controls<small>${S.role==="host"?"Mute everyone or end this meeting":"Managed by the session host"}</small></span></div>${S.role==="host"?`<div class="gm-set-row">${hostBar()}</div>`:""}<div class="gm-set-row"><span>Language of the call<small>English (India)</small></span></div></div><div class="gm-set-sec"><h4>Connection diagnostics</h4><div class="gm-set-row" style="font-size:12px;font-family:monospace;color:#cbd5e1;word-break:break-word">${esc(diagLine()||"Joining…")}</div></div><div class="gm-set-sec"><h4>Captions</h4><label class="gm-set-row"><span>Live captions<small>Show captions in this call</small></span><input type="checkbox" data-set="cc" ${S.cc?"checked":""}></label></div></div>`:"";
+const setH=S.set?`<div class="gm-set"><div class="gm-set-h"><button type="button" class="gm-cir" data-a="set" aria-label="Close settings">✕</button><span>Settings</span></div><div class="gm-set-sec"><h4>Audio</h4><label class="gm-set-row"><span>Noise cancellation<small>Filters out sound from your mic that isn't speech</small></span><input type="checkbox" data-set="nc" ${S.nc?"checked":""}></label></div><div class="gm-set-sec"><h4>Video</h4><label class="gm-set-row"><span>Don't show video in tiles<small>Watch only presentations</small></span><input type="checkbox" data-set="noVid" ${S.noVid?"checked":""}></label></div><div class="gm-set-sec"><h4>General</h4><div class="gm-set-row"><span>Host controls<small>${S.role==="host"?"Mute everyone or end this meeting":"Managed by the session host"}</small></span></div>${S.role==="host"?`<div class="gm-set-row">${hostBar()}</div>`:""}<div class="gm-set-row"><span>Language of the call<small>English (India)</small></span></div></div><div class="gm-set-sec"><h4>Connection diagnostics</h4><button type="button" class="btn g" data-a="toggleDiag" style="padding:6px 12px;min-height:32px;font-size:12px;border-radius:999px">${S.showDiag?"Hide details ▴":"Show details ▾"}</button>${S.showDiag?`<div class="meet-diag" style="margin-top:8px;font-size:12px;font-family:monospace;color:#cbd5e1;word-break:break-word">${esc(diagLine()||"Joining…")}</div>`:""}</div><div class="gm-set-sec"><h4>Captions</h4><label class="gm-set-row"><span>Live captions<small>Show captions in this call</small></span><input type="checkbox" data-set="cc" ${S.cc?"checked":""}></label></div></div>`:"";
 if(!o.querySelector("#gmStage")){
   lastParts.b=lastParts.hb=lastParts.side=lastParts.dock=lastParts.ov="";
   o.innerHTML=`<div id="gmBanner"></div><div id="gmHostBar"></div><div class="gm-top"><button type="button" class="gm-cir" data-a="askLeave" aria-label="Back">${RI.back}</button><div class="gm-status-pill">${esc(title)} · <span id="rtm">00:00</span> · <span id="gmCnt">${list.length+1}</span> in call</div><button type="button" class="gm-cir" data-a="spk" aria-label="Speaker">${RI.spk}</button></div><div class="gm-body"><div class="gm-stage" id="gmStage"></div><div id="gmSide" style="display:contents"></div></div><div class="gm-dock-wrap" id="gmDock"></div><div id="gmOverlays" style="display:contents"></div>`;
   bindActionsIn(o.querySelector(".gm-top"));
 }
 const bEl=o.querySelector("#gmBanner"),hbEl=o.querySelector("#gmHostBar"),cntEl=o.querySelector("#gmCnt"),stage=o.querySelector("#gmStage"),sideEl=o.querySelector("#gmSide"),dockEl=o.querySelector("#gmDock"),ovEl=o.querySelector("#gmOverlays");
+if(stage){
+  const totalCount=list.length+1;
+  stage.dataset.count=totalCount<=1?"1":totalCount===2?"2":"many";
+  stage.dataset.sharing=(S.pr||list.some(p=>p&&p.sharing))?"1":"0";
+}
 const bHtml=banner(),hbHtml=hostBar(),dockHtml=`<div class="gm-dock">${gmBtn("cam",S.cam?RI.cam:RI.camOff,S.cam?"":"off",S.cam?"Turn off camera":"Turn on camera")}${gmBtn("mic",S.mic?RI.mic:RI.micOff,S.mic?"":"off",S.mic?"Mute":"Unmute")}${gmBtn("react",RI.react,"","Reactions")}${gmBtn("more",RI.more,S.more?"on":"","More options")}<span class="gm-sep"></span>${gmBtn("askLeave",RI.end,"end","Leave call")}</div>`,ovHtml=`${sheetH}${setH}${pipH}${confirmH}`;
 if(bEl&&bHtml!==lastParts.b){lastParts.b=bHtml;bEl.innerHTML=bHtml;bindActionsIn(bEl)}
 if(hbEl&&hbHtml!==lastParts.hb){lastParts.hb=hbHtml;hbEl.innerHTML=hbHtml;bindActionsIn(hbEl)}
@@ -1777,11 +1830,12 @@ const nextSnm=`You${S.mic?"":" · Muted"}${S.pr?" · Sharing":""}${S.hand?" · �
 const snm=selfTile.querySelector(".nm");if(snm&&snm.textContent!==nextSnm)snm.textContent=nextSnm};
 const handleAct=async(a,extra)=>{if(!a)return;
 if(a=="unlockAudio"){unlockAllMedia();draw();return}
+else if(a=="toggleDiag"){S.showDiag=S.showDiag?0:1}
 else if(a=="toggleSharePrev"){S.hideSharePrev=S.hideSharePrev?0:1}
 else if(a=="shareUnsupported"){S.more=0;S.pr=0;S.note="Screen sharing requires a desktop browser. You can still view shared screens here."}
 else if(a=="mic"){S.mic=S.mic?0:1;if(S.st)rtc.setMicEnabled(!!S.mic);syncPresence()}
 else if(a=="cam"){const wantOn=!S.cam;if(wantOn&&(!S.st||!hasLiveVideo(S.st))){const ok=await rtc.reacquireCam();S.st=rtc.getLocalStream();S.cam=ok?1:0;if(ok&&S.err&&S.err.indexOf("Camera permission")===0)S.err="";syncPresence();if(document.body.contains(o))draw();return}S.cam=wantOn?1:0;if(S.st)rtc.setCamEnabled(!!S.cam);if(S.cam&&S.err&&S.err.indexOf("Camera permission")===0)S.err="";syncPresence()}
-else if(a=="join"){if(S.busy||S.locked)return;if(!U||U.g){S.err="Please sign in to join this meeting.";draw();return}if(!code){S.err="Reservation or mentor/admin access required.";draw();return}S.busy=1;S.err="";draw();joinMedia().then(()=>meetCall("join",{code})).then(async({r,d})=>{S.busy=0;if(!r.ok||!d.ok||!d.peerId){S.err=meetError(r.status,d);draw();return}S.peerId=d.peerId;S.role=d.role==="host"?"host":"participant";S.peers=Array.isArray(d.participants)?d.participants:[];if(d.iceServers)rtc.setIce(d.iceServers);if(d.iceDiag)S.iceDiag=d.iceDiag;if(d.meeting&&d.meeting.title)title=d.meeting.title;S.jd=1;S.t=Date.now();rtc.startSpeakerMonitor();await rtc.syncPeers(S.peers);syncPresence();if(S.poll)clearInterval(S.poll);S.poll=setInterval(pollOnce,2000);T.push(S.poll);pollOnce();draw()}).catch(()=>{S.busy=0;S.err="Could not connect to the meeting.";draw()});return}
+else if(a=="join"){if(S.busy||S.locked)return;if(!U||U.g){S.err="Please sign in to join this meeting.";draw();return}if(!code){S.err="Reservation or mentor/admin access required.";draw();return}S.busy=1;S.err="";draw();joinMedia().then(()=>meetCall("join",{code})).then(async({r,d})=>{S.busy=0;if(!r.ok||!d.ok||!d.peerId){S.err=meetError(r.status,d);draw();return}S.peerId=d.peerId;S.role=d.role==="host"?"host":"participant";S.peers=Array.isArray(d.participants)?d.participants:[];if(d.iceServers)rtc.setIce(d.iceServers);if(d.iceDiag)S.iceDiag=d.iceDiag;if(d.meeting&&d.meeting.title)title=d.meeting.title;S.jd=1;S.t=Date.now();rtc.startSpeakerMonitor();await rtc.syncPeers(S.peers);syncPresence();if(S.poll)clearInterval(S.poll);S.poll=setInterval(pollOnce,2000);T.push(S.poll);pollOnce();T.push(setTimeout(pollOnce,450));T.push(setTimeout(pollOnce,1050));draw()}).catch(()=>{S.busy=0;S.err="Could not connect to the meeting.";draw()});return}
 else if(a=="askLeave"){S.confirmLeave=1;S.more=0}
 else if(a=="stay"){S.confirmLeave=0}
 else if(a=="pipBack"){S.pn="";S.set=0}
