@@ -24,7 +24,7 @@ globalThis.fetch = async (url, options = {}) => {
   const [op, key, a, b] = command;
   let result = null;
   if (op === "GET") result = store.has(key) ? store.get(key) : null;
-  if (op === "SET") { store.set(key, a); result = "OK"; }
+  if (op === "SET") { if (command.includes("NX") && store.has(key)) { result = null; } else { store.set(key, a); result = "OK"; } }
   if (op === "DEL") { store.delete(key); result = 1; }
   if (op === "GETDEL") {
     result = store.has(key) ? store.get(key) : null;
@@ -38,6 +38,9 @@ globalThis.fetch = async (url, options = {}) => {
   if (op === "EXPIRE") {
     expires.push({ key, ttl: Number(a) });
     result = 1;
+  }
+  if (op === "EVAL" && String(command[1]).includes("redis.call('GET'")) {
+    result = store.get(command[3]) === command[4] ? (store.delete(command[3]), 1) : 0;
   }
   if (op === "SADD") {
     const set = new Set(JSON.parse(store.get(key) || "[]"));
@@ -162,7 +165,11 @@ function serve(handler) {
 }
 
 async function call(server, path, options = {}) {
-  const response = await realFetch(`http://127.0.0.1:${server.address().port}${path}`, options);
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const response = await realFetch(`${origin}${path}`, {
+    ...options,
+    headers: { origin, ...(options.headers || {}) },
+  });
   const text = await response.text();
   let json = null;
   try { json = JSON.parse(text); } catch { json = { raw: text }; }

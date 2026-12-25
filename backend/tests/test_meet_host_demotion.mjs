@@ -20,7 +20,7 @@ globalThis.fetch = async (url, options = {}) => {
   const [op, key, a, b] = command;
   let result = null;
   if (op === "GET") result = store.has(key) ? store.get(key) : null;
-  if (op === "SET") { store.set(key, a); result = "OK"; }
+  if (op === "SET") { if (command.includes("NX") && store.has(key)) { result = null; } else { store.set(key, a); result = "OK"; } }
   if (op === "DEL") { store.delete(key); result = 1; }
   if (op === "EXPIRE") result = 1;
   if (op === "INCR") {
@@ -59,6 +59,9 @@ globalThis.fetch = async (url, options = {}) => {
     const list = lists.get(key) || [];
     result = list.pop() || null;
     lists.set(key, list);
+  }
+  if (op === "EVAL" && String(command[1]).includes("redis.call('GET'")) {
+    result = store.get(command[3]) === command[4] ? (store.delete(command[3]), 1) : 0;
   }
   return { ok: true, status: 200, json: async () => ({ result }) };
 };
@@ -125,6 +128,7 @@ async function call(action, { method = "POST", user, body, query = "" } = {}) {
   const res = await realFetch(`${base}/api/meet-signaling?action=${action}${query}`, {
     method,
     headers: {
+      origin: base,
       "content-type": "application/json",
       ...(user ? { cookie: cookieFor(user) } : {}),
     },
@@ -138,8 +142,8 @@ async function call(action, { method = "POST", user, body, query = "" } = {}) {
 const created = await call("create-meeting", { user: users.mentor, body: { title: "Mentor Created" } });
 assert(created.status === 201, created.text);
 const code = created.json.meeting.code;
-store.set("nt:ws:sessions", JSON.stringify([{ id: "ses-1", meetCode: code, status: "UPCOMING" }]));
-store.set("nt:ws:rsv:ses-1:usr-student", JSON.stringify({ sessionId: "ses-1", userId: "usr-student" }));
+const createdSesId = created.json.session.id;
+store.set(`nt:ws:rsv:${createdSesId}:usr-student`, JSON.stringify({ sessionId: createdSesId, userId: "usr-student" }));
 
 const creatorJoin = await call("join", { user: users.mentor, body: { code } });
 assert(creatorJoin.status === 200 && creatorJoin.json.role === "host", creatorJoin.text);
@@ -176,7 +180,7 @@ assert(JSON.parse(storedPresence[creatorPeer]).role === "participant", "Creator 
 // Rejoin without reservation denied; rejoin with reservation gets participant (never host).
 const rejoinDenied = await call("join", { user: users.mentor, body: { code } });
 assert(rejoinDenied.status === 403, `Demoted creator rejoin without rsv returned ${rejoinDenied.status}`);
-store.set("nt:ws:rsv:ses-1:usr-mentor", JSON.stringify({ sessionId: "ses-1", userId: "usr-mentor" }));
+store.set(`nt:ws:rsv:${createdSesId}:usr-mentor`, JSON.stringify({ sessionId: createdSesId, userId: "usr-mentor" }));
 const rejoinOk = await call("join", { user: users.mentor, body: { code } });
 assert(rejoinOk.status === 200 && rejoinOk.json.role === "participant", rejoinOk.text);
 
@@ -197,6 +201,7 @@ store.set("nt:ws:sessions", JSON.stringify([
   { id: "ses-1", meetCode: code, status: "UPCOMING" },
   { id: "ses-2", meetCode: nonCreatorCode, status: "UPCOMING" },
 ]));
+store.delete("nt:ws:sessions:migrated");
 store.set("nt:ws:rsv:ses-2:usr-student", JSON.stringify({ sessionId: "ses-2", userId: "usr-student" }));
 
 const m2 = await call("join", { user: users.mentor, body: { code: nonCreatorCode } });

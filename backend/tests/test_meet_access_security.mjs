@@ -18,8 +18,8 @@ globalThis.fetch = async (url, options = {}) => {
   let result = null;
   if (op === "GET") result = store.has(key) ? store.get(key) : null;
   if (op === "SET") {
-    store.set(key, a);
-    result = "OK";
+    if (command.includes("NX") && store.has(key)) { result = null; }
+    else { store.set(key, a); result = "OK"; }
   }
   if (op === "DEL") {
     store.delete(key);
@@ -50,7 +50,11 @@ globalThis.fetch = async (url, options = {}) => {
     result = Object.entries(hash).flat();
   }
   if (op === "HDEL") result = 1;
-  if (op === "EVAL") result = [1, "ok"];
+  if (op === "EVAL") {
+    if (String(command[1]).includes("redis.call('GET'")) {
+      result = store.get(command[3]) === command[4] ? (store.delete(command[3]), 1) : 0;
+    } else result = [1, "ok"];
+  }
   return { ok: true, status: 200, json: async () => ({ result }) };
 };
 
@@ -125,7 +129,11 @@ function serve(handler, queryFor) {
 }
 
 async function call(server, path, options = {}) {
-  const response = await realFetch(`http://127.0.0.1:${server.address().port}${path}`, options);
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const response = await realFetch(`${origin}${path}`, {
+    ...options,
+    headers: { origin, ...(options.headers || {}) },
+  });
   const text = await response.text();
   return { status: response.status, text, json: text ? JSON.parse(text) : {}, cookie: response.headers.get("set-cookie") || "" };
 }

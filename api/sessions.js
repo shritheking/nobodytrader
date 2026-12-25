@@ -18,6 +18,11 @@ import {
   bodyErrorResponse,
   readBody,
   readJson,
+  readSessions,
+  readSessionById,
+  createSessionRecord,
+  updateSessionRecord,
+  requireTrustedOrigin,
   writeJson,
   seatLimitOf,
   CHAT_SEED,
@@ -52,6 +57,13 @@ redis.call('SREM', KEYS[4], ARGV[2])
 return 1
 `;
 
+async function isMentorOrAdmin(req) {
+  const user = await currentUser(req);
+  if (user && (user.role === "admin" || user.role === "mentor")) return user;
+  if (await isAdmin(req)) return { id: "admin", role: "admin", name: "Admin" };
+  return null;
+}
+
 function publicSession(session, seatsTaken) {
   const seatLimit = seatLimitOf(session);
   const taken = Number(seatsTaken || 0);
@@ -65,9 +77,12 @@ function publicSession(session, seatsTaken) {
     category: session.category || "",
     status: session.status || "UPCOMING",
     scheduledAt: session.scheduledAt || "",
+    startTime: session.startTime || "",
     durationMinutes: session.durationMinutes || 60,
     description: session.description || "",
     requiredTier: session.requiredTier || "Free",
+    hostUserId: session.hostUserId || "",
+    createdAt: session.createdAt || "",
     seatLimit,
     seatsTaken: taken,
     seatsLeft: Math.max(0, seatLimit - taken),
@@ -111,7 +126,17 @@ async function seatsTaken(sessionId) {
 }
 
 async function canSeeMeetCode(user, session) {
-  if (!user || !session) return false;
+  if (!user || !session || !session.meetCode) return false;
+  if (["COMPLETED", "CANCELLED", "ENDED", "EXPIRED"].includes(session.status)) return false;
+  if (kvConfigured()) {
+    const rawMeet = await kv(["GET", `nt:meet:${session.meetCode}`]);
+    if (rawMeet) {
+      try {
+        const meet = JSON.parse(rawMeet);
+        if (["cancelled", "ended", "expired"].includes(meet.status)) return false;
+      } catch { /* ignore */ }
+    }
+  }
   if (user.role === "admin" || user.role === "mentor") return true;
   if (!kvConfigured()) return false;
   const raw = await kv(["GET", `nt:ws:rsv:${session.id}:${user.id}`]);
@@ -135,6 +160,7 @@ async function sessionsWithSeats(sessions, user) {
 export default async function handler(req, res) {
   cors(res, req);
   if (req.method === "OPTIONS") return res.status(204).end();
+  if (!requireTrustedOrigin(req, res)) return;
   const kind = routeKind(req);
 
   if (kind === "market") {
@@ -153,7 +179,7 @@ export default async function handler(req, res) {
       if (!user) return fail(res, 401, "unauthorized", "Please sign in to continue.");
       const ids = (await kv(["SMEMBERS", `nt:ws:myrsv:${user.id}`])) || [];
       const reservations = [];
-      const sessions = await readJson("nt:ws:sessions", SESSIONS_SEED);
+      const sessions = await readSessions();
       for (const sessionId of ids) {
         const raw = await kv(["GET", `nt:ws:rsv:${sessionId}:${user.id}`]);
         if (!raw) continue;
@@ -165,7 +191,7 @@ export default async function handler(req, res) {
           day: session.day || "",
           timeLabel: session.timeLabel || "",
         });
-        if (session.meetCode) item.meetCode = session.meetCode;
+        if (session.meetCode && await canSeeMeetCode(user, session)) item.meetCode = session.meetCode;
         reservations.push(item);
       }
       return res.status(200).json({ ok: true, reservations });
@@ -179,8 +205,7 @@ export default async function handler(req, res) {
       const limited = await kv(["INCR", `nt:rl:reserve:${user.id}`]);
       if (limited === 1) await kv(["EXPIRE", `nt:rl:reserve:${user.id}`, 900]);
       if (limited > 20) return fail(res, 429, "rate_limited", "Too many reservation attempts. Please wait and try again.");
-      const sessions = await readJson("nt:ws:sessions", []);
-      const session = sessions.find((s) => s.id === id);
+      const session = await readSessionById(id);
       if (!session) return fail(res, 404, "not_found", "Session not found.");
       if (req.method === "DELETE") {
         const removed = await kv([
@@ -195,8 +220,8 @@ export default async function handler(req, res) {
         return res.status(200).json({ ok: true, reservation: { sessionId: id, status: "cancelled" } });
       }
       if (req.method !== "POST") return fail(res, 405, "method_not_allowed", "Method not supported.");
-      if (session.status === "COMPLETED") {
-        return fail(res, 409, "completed", "This session is completed and cannot be reserved.");
+      if (session.status === "COMPLETED" || session.status === "CANCELLED") {
+        return fail(res, 409, "unavailable", "This session is no longer open for reservations.");
       }
       const reservation = {
         id: `rsv-${randomUUID().replace(/-/g, "").slice(0, 12)}`,
@@ -232,8 +257,7 @@ export default async function handler(req, res) {
         return fail(res, user ? 403 : 401, user ? "forbidden" : "unauthorized", "Mentor or administrator role required.");
       }
       const id = String(req.query?.id || "");
-      const sessions = await readJson("nt:ws:sessions", []);
-      if (!sessions.some((s) => s.id === id)) return fail(res, 404, "not_found", "Session not found.");
+      if (!(await readSessionById(id))) return fail(res, 404, "not_found", "Session not found.");
       const userIds = (await kv(["SMEMBERS", `nt:ws:rsvusers:${id}`])) || [];
       const reservations = [];
       for (const userId of userIds) {
@@ -251,34 +275,112 @@ export default async function handler(req, res) {
         if (!session) return fail(res, 404, "not_found", "Session not found.");
         return res.status(200).json({ ok: true, session: publicSession(session, 0) });
       }
-      const sessions = await readJson("nt:ws:sessions", []);
-      const index = sessions.findIndex((s) => s.id === id);
-      if (index < 0) return fail(res, 404, "not_found", "Session not found.");
       const viewer = await currentUser(req);
       if (req.method === "PATCH") {
-        if (!(await isAdmin(req))) return fail(res, 403, "forbidden", "Administrator role required.");
+        const actor = await isMentorOrAdmin(req);
+        if (!actor) return fail(res, 403, "forbidden", "Mentor or administrator role required.");
         const body = await readBody(req);
-        const session = sessions[index];
-        if (body.status) {
-          if (!["DEMO_STREAM", "UPCOMING", "COMPLETED"].includes(body.status)) {
-            return fail(res, 422, "invalid_status", "Invalid session status.");
+        const taken = await seatsTaken(id);
+        let errOut = null;
+        const updated = await updateSessionRecord(id, async (session) => {
+          if (actor.role !== "admin") {
+            if (!session.hostUserId || session.hostUserId !== actor.id) {
+              errOut = { status: 403, error: "forbidden", message: "You can only modify sessions you created." };
+              return { __abort: true };
+            }
           }
-          session.status = body.status;
+          if (body.status) {
+            const nextStatus = String(body.status).toUpperCase();
+            if (!["DEMO_STREAM", "UPCOMING", "LIVE", "COMPLETED", "CANCELLED", "ENDED"].includes(nextStatus)) {
+              errOut = { status: 422, error: "invalid_status", message: "Invalid session status." };
+              return { __abort: true };
+            }
+            session.status = nextStatus;
+          }
+          if (body.title !== undefined) {
+            const nextTitle = String(body.title || "").trim();
+            if (!nextTitle) {
+              errOut = { status: 422, error: "invalid_title", message: "Session title cannot be empty." };
+              return { __abort: true };
+            }
+            session.title = nextTitle.slice(0, 200);
+          }
+          if (body.day != null) session.day = String(body.day).slice(0, 12);
+          if (body.timeLabel != null) session.timeLabel = String(body.timeLabel).slice(0, 40);
+          if (body.scheduledAt != null) session.scheduledAt = String(body.scheduledAt).slice(0, 80);
+          if (body.startTime != null) {
+            if (body.startTime && !Number.isFinite(Date.parse(body.startTime))) {
+              errOut = { status: 422, error: "invalid_schedule", message: "Enter a valid date and time." };
+              return { __abort: true };
+            }
+            session.startTime = String(body.startTime).slice(0, 80);
+          }
+          if (body.durationMinutes != null) {
+            const dur = Number(body.durationMinutes);
+            if (!Number.isFinite(dur) || dur < 5 || dur > 1440) {
+              errOut = { status: 422, error: "invalid_duration", message: "Duration must be between 5 and 1440 minutes." };
+              return { __abort: true };
+            }
+            session.durationMinutes = Math.round(dur);
+          }
+          if (body.seatLimit != null) {
+            const nextLimit = Number(body.seatLimit);
+            if (!Number.isFinite(nextLimit) || nextLimit < 1 || nextLimit > 500) {
+              errOut = { status: 422, error: "invalid_seat_limit", message: "Seat limit must be between 1 and 500." };
+              return { __abort: true };
+            }
+            if (Math.round(nextLimit) < taken) {
+              errOut = { status: 409, error: "seat_limit_conflict", message: `Seat limit cannot be below ${taken} reserved seats.` };
+              return { __abort: true };
+            }
+            session.seatLimit = Math.round(nextLimit);
+          }
+          if (body.description != null) session.description = String(body.description).slice(0, 2000);
+          if (body.instructor != null) session.instructor = String(body.instructor).slice(0, 80);
+          if (body.category != null) session.category = String(body.category).slice(0, 40);
+          return session;
+        });
+        if (!updated) return fail(res, 404, "not_found", "Session not found.");
+        if (errOut) return fail(res, errOut.status, errOut.error, errOut.message);
+        const session = updated;
+        if (session.meetCode) {
+          const rawMeet = await kv(["GET", `nt:meet:${session.meetCode}`]);
+          if (rawMeet) {
+            try {
+              const meet = JSON.parse(rawMeet);
+              meet.title = session.title;
+              if (session.durationMinutes) meet.durationMinutes = session.durationMinutes;
+              if (session.startTime) meet.startTime = session.startTime;
+              if (session.description != null) meet.agenda = session.description;
+              if (session.status === "CANCELLED") {
+                meet.status = "cancelled";
+                await kv(["DEL", `nt:meet:presence:${session.meetCode}`]);
+                await kv(["SREM", "nt:meet:index", session.meetCode]);
+              } else if (session.status === "COMPLETED" || session.status === "ENDED") {
+                meet.status = "ended";
+                await kv(["DEL", `nt:meet:presence:${session.meetCode}`]);
+                await kv(["SREM", "nt:meet:index", session.meetCode]);
+              } else if (session.status === "LIVE") {
+                meet.status = "live";
+              } else if (session.status === "UPCOMING" && meet.status === "cancelled") {
+                meet.status = "scheduled";
+              }
+              await kv(["SET", `nt:meet:${session.meetCode}`, JSON.stringify(meet)]);
+            } catch { /* ignore */ }
+          } else if (session.status === "LIVE" || session.status === "UPCOMING") {
+            await ensureMeet(session);
+          }
         }
-        if (body.title) session.title = String(body.title).slice(0, 200);
-        if (body.day != null) session.day = String(body.day).slice(0, 12);
-        if (body.timeLabel != null) session.timeLabel = String(body.timeLabel).slice(0, 40);
-        if (body.seatLimit != null) session.seatLimit = Math.max(1, Math.min(500, Number(body.seatLimit) || 20));
-        if (body.description != null) session.description = String(body.description).slice(0, 2000);
-        sessions[index] = session;
-        await writeJson("nt:ws:sessions", sessions);
-        const updated = publicSession(session, await seatsTaken(id));
-        if (session.meetCode) updated.meetCode = session.meetCode;
-        return res.status(200).json({ ok: true, session: updated });
+        return res.status(200).json({
+          ok: true,
+          session: await sessionForUser(session, taken, viewer || actor),
+        });
       }
+      const oneSession = await readSessionById(id);
+      if (!oneSession) return fail(res, 404, "not_found", "Session not found.");
       return res.status(200).json({
         ok: true,
-        session: await sessionForUser(sessions[index], await seatsTaken(id), viewer),
+        session: await sessionForUser(oneSession, await seatsTaken(id), viewer),
       });
     }
 
@@ -293,7 +395,7 @@ export default async function handler(req, res) {
     }
 
     if (req.method === "GET") {
-      const sessions = await readJson("nt:ws:sessions", []);
+      const sessions = await readSessions();
       const viewer = await currentUser(req);
       return res.status(200).json({
         ok: true,
@@ -303,31 +405,59 @@ export default async function handler(req, res) {
       });
     }
     if (req.method === "POST") {
-      if (!(await isAdmin(req))) return fail(res, 403, "forbidden", "Administrator role required.");
+      const actor = await isMentorOrAdmin(req);
+      if (!actor) return fail(res, 403, "forbidden", "Mentor or administrator role required.");
       const body = await readBody(req);
       const title = String(body.title || "").trim();
       if (!title) return fail(res, 422, "invalid_title", "Enter a session title.");
+      const startTime = body.startTime ? String(body.startTime).slice(0, 80) : "";
+      if (startTime && !Number.isFinite(Date.parse(startTime))) {
+        return fail(res, 422, "invalid_schedule", "Enter a valid start date and time.");
+      }
+      const dur = body.durationMinutes != null ? Number(body.durationMinutes) : 90;
+      if (!Number.isFinite(dur) || dur < 5 || dur > 1440) {
+        return fail(res, 422, "invalid_duration", "Duration must be between 5 and 1440 minutes.");
+      }
+      const rawLimit = body.seatLimit != null ? Number(body.seatLimit) : 20;
+      if (!Number.isFinite(rawLimit) || rawLimit < 1) {
+        return fail(res, 422, "invalid_seat_limit", "Seat limit must be at least 1.");
+      }
+      const nextStatus = String(body.status || "UPCOMING").toUpperCase();
       const session = {
         id: `ses-${randomUUID().replace(/-/g, "").slice(0, 10)}`,
         day: String(body.day || "").slice(0, 12),
         title: title.slice(0, 200),
         timeLabel: String(body.timeLabel || body.scheduledAt || "").slice(0, 40),
-        instructor: body.instructor || "Mr Nobody",
+        instructor: String(body.instructor || actor.name || "Mr Nobody").slice(0, 80),
         instructorRole: body.instructorRole || "Lead Institutional Mentor",
-        category: body.category || "London Killzone",
-        status: ["DEMO_STREAM", "UPCOMING", "COMPLETED"].includes(body.status) ? body.status : "UPCOMING",
-        scheduledAt: body.scheduledAt || "",
-        durationMinutes: Number(body.durationMinutes || 90),
-        description: String(body.description || "").slice(0, 2000),
-        requiredTier: body.requiredTier || "Free",
-        seatLimit: Math.max(1, Math.min(500, seatLimitOf(body))),
+        category: String(body.category || "Live Session").slice(0, 40),
+        status: ["DEMO_STREAM", "UPCOMING", "LIVE", "COMPLETED"].includes(nextStatus) ? nextStatus : "UPCOMING",
+        scheduledAt: String(body.scheduledAt || startTime || "").slice(0, 80),
+        startTime,
+        durationMinutes: Math.round(dur),
+        description: String(body.description || body.agenda || "").slice(0, 2000),
+        requiredTier: String(body.requiredTier || "Free").slice(0, 24),
+        seatLimit: Math.min(500, Math.round(rawLimit)),
         meetCode: meetingCode(),
+        hostUserId: actor.id || "",
         createdAt: new Date().toISOString(),
       };
-      const sessions = await readJson("nt:ws:sessions", []);
-      sessions.unshift(session);
-      await writeJson("nt:ws:sessions", sessions);
+      await ensureSeeded();
+      await createSessionRecord(session);
       await ensureMeet(session);
+      if (startTime || session.status === "LIVE" || body.agenda) {
+        const rawMeet = await kv(["GET", `nt:meet:${session.meetCode}`]);
+        if (rawMeet) {
+          try {
+            const m = JSON.parse(rawMeet);
+            if (startTime) m.startTime = startTime;
+            if (body.agenda || session.description) m.agenda = String(body.agenda || session.description).slice(0, 2000);
+            if (session.hostUserId) m.hostUserId = session.hostUserId;
+            if (session.status === "LIVE") m.status = "live";
+            await kv(["SET", `nt:meet:${session.meetCode}`, JSON.stringify(m)]);
+          } catch { /* ignore */ }
+        }
+      }
       await writeJson(`nt:ws:chat:${session.id}`, CHAT_SEED.map((m) => ({
         id: `${session.id}-${m.id}`, user: m.user, text: m.text, createdAt: new Date().toISOString(),
       })));
@@ -340,6 +470,9 @@ export default async function handler(req, res) {
     if (bodyErrorResponse(res, err)) return;
     if (err?.code === "rate_limited") {
       return fail(res, 429, "rate_limited", "Too many admin key attempts. Please wait and try again.");
+    }
+    if (err?.code === "lock_timeout") {
+      return fail(res, 503, "lock_timeout", "Sessions service is temporarily busy. Please try again.");
     }
     return fail(res, 502, "store_unavailable", "Sessions backend could not reach its store. Please try again.");
   }

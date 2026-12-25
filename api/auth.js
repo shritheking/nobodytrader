@@ -13,7 +13,7 @@
 
 import { createHmac, pbkdf2Sync, randomBytes, timingSafeEqual, randomUUID, createHash } from "node:crypto";
 import bcrypt from "bcryptjs";
-import { bodyErrorResponse, readBody, roleForEmail } from "./_workspace.js";
+import { bodyErrorResponse, readBody, requireTrustedOrigin, roleForEmail } from "./_workspace.js";
 
 export const config = { api: { bodyParser: false } };
 
@@ -282,6 +282,7 @@ export default async function handler(req, res) {
     }
 
     if (req.method === "POST" && action === "logout") {
+      if (!requireTrustedOrigin(req, res)) return;
       const payload = parseToken(tokenFromRequest(req));
       if (payload?.jti) await kv(["DEL", `nt:session:${payload.jti}`]);
       const secure = String(req.headers?.["x-forwarded-proto"] || "").includes("https");
@@ -291,6 +292,7 @@ export default async function handler(req, res) {
     }
 
     if (req.method === "POST" && action === "change-password") {
+      if (!requireTrustedOrigin(req, res)) return;
       const user = await currentUser(req);
       if (!user) return fail(res, 401, "unauthorized", "Please sign in to continue.");
       const body = await readBody(req);

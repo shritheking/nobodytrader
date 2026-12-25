@@ -148,6 +148,57 @@ export function allowedOriginFor(req) {
   return allowedOrigins().includes(raw) ? raw : "";
 }
 
+function trustedHostOrigins(req) {
+  const host = String(req?.headers?.host || "").trim().toLowerCase();
+  const out = [];
+  if (host) {
+    out.push(`https://${host}`, `http://${host}`);
+  }
+  const appUrl = String(process.env.APP_BASE_URL || "").trim();
+  if (appUrl) {
+    try { out.push(new URL(appUrl).origin.toLowerCase()); } catch { /* ignore */ }
+  }
+  for (const o of allowedOrigins()) out.push(o.toLowerCase());
+  return out;
+}
+
+export function requireTrustedOrigin(req, res) {
+  const method = String(req?.method || "GET").toUpperCase();
+  if (!["POST", "PATCH", "PUT", "DELETE"].includes(method)) return true;
+  const cookieHeader = String(req?.headers?.cookie || "");
+  const hasCookie = /(?:^|;\s*)nt_session=/.test(cookieHeader);
+  const authHeader = String(req?.headers?.authorization || "").trim();
+  const hasBearer = authHeader.toLowerCase().startsWith("bearer ");
+  if (hasBearer && !hasCookie) return true;
+  if (!hasCookie) return true;
+  const rawOrigin = String(req?.headers?.origin || "").trim().replace(/\/$/, "");
+  let candidate = "";
+  if (rawOrigin) {
+    candidate = rawOrigin;
+  } else {
+    const rawReferer = String(req?.headers?.referer || "").trim();
+    if (rawReferer) {
+      try { candidate = new URL(rawReferer).origin; } catch { candidate = ""; }
+    }
+  }
+  if (!candidate || candidate === "null") {
+    res.status(403).json({
+      ok: false, error: "csrf_rejected",
+      message: "Cross-site request rejected: missing or untrusted Origin.",
+    });
+    return false;
+  }
+  const trusted = trustedHostOrigins(req);
+  if (!trusted.includes(candidate.toLowerCase())) {
+    res.status(403).json({
+      ok: false, error: "csrf_rejected",
+      message: "Cross-site request rejected: untrusted Origin.",
+    });
+    return false;
+  }
+  return true;
+}
+
 export function cors(res, req, extraHeaders = []) {
   res.setHeader("Vary", "Origin");
   const origin = allowedOriginFor(req);
@@ -211,6 +262,13 @@ export async function ensureSeeded() {
   await kv(["SET", "nt:ws:positions", JSON.stringify([])]);
   await kv(["SET", "nt:ws:orders", JSON.stringify([])]);
   await kv(["SET", "nt:ws:sessions", JSON.stringify(sessions)]);
+  const seedIds = [];
+  for (const s of sessions) {
+    seedIds.push(s.id);
+    await writeJson(sessionKey(s.id), { ...s, _v: 1 });
+  }
+  await writeJson(SESSIONS_INDEX_KEY, seedIds);
+  await kv(["SET", SESSIONS_MIGRATED_KEY, "1"]);
   await kv(["SET", "nt:ws:users", JSON.stringify(USERS_SEED)]);
   for (const session of sessions) {
     const messages = CHAT_SEED.map((m) => ({
@@ -235,6 +293,123 @@ export async function readJson(key, fallback) {
 
 export async function writeJson(key, value) {
   await kv(["SET", key, JSON.stringify(value)]);
+}
+
+const SESSIONS_INDEX_KEY = "nt:ws:sessions:index";
+const SESSIONS_MIGRATED_KEY = "nt:ws:sessions:migrated";
+const SESSIONS_LOCK_KEY = "nt:ws:lock:sessions";
+export const sessionKey = (id) => `nt:ws:session:${id}`;
+const sessionLockKey = (id) => `nt:ws:lock:session:${id}`;
+
+const RELEASE_LOCK_LUA = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+else
+  return 0
+end
+`;
+
+export async function withKvLock(lockKey, fn, opts = {}) {
+  const attempts = Math.max(1, Number(opts.attempts || 40));
+  const ttlSec = Math.max(1, Number(opts.ttlSec || 5));
+  const token = randomUUID();
+  let acquired = false;
+  for (let i = 0; i < attempts; i += 1) {
+    const res = await kv(["SET", lockKey, token, "NX", "EX", ttlSec]);
+    if (res === "OK") {
+      acquired = true;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 15 + (i % 5) * 5));
+  }
+  if (!acquired) {
+    const err = new Error("lock_timeout");
+    err.code = "lock_timeout";
+    throw err;
+  }
+  try {
+    return await fn();
+  } finally {
+    await kv(["EVAL", RELEASE_LOCK_LUA, 1, lockKey, token]).catch(() => {});
+  }
+}
+
+export async function migrateSessionsIfNeeded() {
+  if (!kvConfigured()) return;
+  if ((await kv(["GET", SESSIONS_MIGRATED_KEY])) === "1") return;
+  await withKvLock(SESSIONS_LOCK_KEY, async () => {
+    if ((await kv(["GET", SESSIONS_MIGRATED_KEY])) === "1") return;
+    const legacy = await readJson("nt:ws:sessions", null);
+    const existingIds = await readJson(SESSIONS_INDEX_KEY, []);
+    const mergedIds = Array.isArray(existingIds) ? [...existingIds] : [];
+    if (Array.isArray(legacy) && legacy.length) {
+      for (const item of legacy) {
+        if (!item || !item.id) continue;
+        if (!mergedIds.includes(item.id)) mergedIds.push(item.id);
+        const existingRec = await kv(["GET", sessionKey(item.id)]);
+        if (!existingRec) {
+          await writeJson(sessionKey(item.id), { ...item, _v: Number(item._v || 1) });
+        }
+      }
+      await writeJson(SESSIONS_INDEX_KEY, mergedIds);
+    } else if (!Array.isArray(existingIds)) {
+      await writeJson(SESSIONS_INDEX_KEY, []);
+    }
+    // Verify every index & record before marking migration complete
+    const verifyIds = await readJson(SESSIONS_INDEX_KEY, []);
+    for (const id of verifyIds) {
+      const rec = await kv(["GET", sessionKey(id)]);
+      if (!rec) throw new Error(`Migration verification missing session ${id}`);
+    }
+    if (Array.isArray(legacy)) {
+      for (const item of legacy) {
+        if (item?.id && !verifyIds.includes(item.id)) {
+          throw new Error(`Migration verification missing index entry ${item.id}`);
+        }
+      }
+    }
+    await kv(["SET", SESSIONS_MIGRATED_KEY, "1"]);
+  });
+}
+
+export async function readSessions() {
+  await migrateSessionsIfNeeded();
+  const ids = await readJson(SESSIONS_INDEX_KEY, []);
+  if (!Array.isArray(ids) || !ids.length) return [];
+  const rows = await Promise.all(ids.map((id) => readJson(sessionKey(id), null)));
+  return rows.filter(Boolean);
+}
+
+export async function readSessionById(id) {
+  if (!id) return null;
+  await migrateSessionsIfNeeded();
+  return await readJson(sessionKey(id), null);
+}
+
+export async function createSessionRecord(session) {
+  await migrateSessionsIfNeeded();
+  const record = { ...session, _v: 1 };
+  await writeJson(sessionKey(record.id), record);
+  await withKvLock(SESSIONS_LOCK_KEY, async () => {
+    const ids = await readJson(SESSIONS_INDEX_KEY, []);
+    const nextIds = Array.isArray(ids) ? ids.filter((x) => x !== record.id) : [];
+    nextIds.unshift(record.id);
+    await writeJson(SESSIONS_INDEX_KEY, nextIds);
+  });
+  return record;
+}
+
+export async function updateSessionRecord(id, mutator) {
+  await migrateSessionsIfNeeded();
+  return await withKvLock(sessionLockKey(id), async () => {
+    const current = await readJson(sessionKey(id), null);
+    if (!current) return null;
+    const next = await mutator({ ...current });
+    if (!next || next.__abort) return next;
+    next._v = Number(current._v || 1) + 1;
+    await writeJson(sessionKey(id), next);
+    return next;
+  });
 }
 
 export function authPayload(req) {

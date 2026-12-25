@@ -18,9 +18,13 @@ globalThis.fetch = async (url, options = {}) => {
   const [op, key, a, b] = command;
   let result = null;
   if (op === "GET") result = store.has(key) ? store.get(key) : null;
-  if (op === "SET") { store.set(key, a); result = "OK"; }
+  if (op === "SET") { if (command.includes("NX") && store.has(key)) { result = null; } else { store.set(key, a); result = "OK"; } }
   if (op === "DEL") { store.delete(key); result = 1; }
   if (op === "EXPIRE") result = 1;
+  if (op === "EVAL" && String(command[1]).includes("redis.call('GET'")) {
+    result = store.get(command[3]) === command[4] ? (store.delete(command[3]), 1) : 0;
+  }
+  if (op === "INCR") { const n = Number(store.get(key) || 0) + 1; store.set(key, String(n)); result = n; }
   if (op === "HSET") {
     const hash = JSON.parse(store.get(key) || "{}");
     hash[a] = b;
@@ -106,7 +110,10 @@ await new Promise((resolve) => server.listen(0, resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
 
 async function call(path, options = {}) {
-  const response = await realFetch(base + path, options);
+  const response = await realFetch(base + path, {
+    ...options,
+    headers: { origin: base, ...(options.headers || {}) },
+  });
   const text = await response.text();
   return { status: response.status, json: JSON.parse(text), text };
 }
