@@ -8,6 +8,12 @@ function assert(condition, message) {
 
 const store = new Map();
 const sent = [];
+const emailLogs = [];
+const origInfo = console.info;
+console.info = (...args) => {
+  if (args[0] === "[auth:email]" && args[1]) emailLogs.push(String(args[1]));
+  origInfo(...args);
+};
 let resendMode = "ok";
 const realFetch = globalThis.fetch;
 
@@ -161,6 +167,41 @@ const allowedVerify = await fetch(`${base}/api/auth/resend-verification`, {
 const allowedBody = await allowedVerify.json();
 assert(allowedVerify.status === 200 && allowedBody.delivery === "email" && sent.length === sentBefore + 1, "Allowed RESEND_TEST_TO recipient must deliver via Resend");
 assert(!JSON.stringify(allowedBody).includes("token"), "Verification token must never be exposed in response");
+
+// Verify sanitized diagnostic outcomes (skipped_missing_account, skipped_already_verified, skipped_suspended)
+delete process.env.EMAIL_FROM;
+process.env.EMAIL_FROM = "noreply@example.com";
+delete process.env.RESEND_TEST_TO;
+
+await fetch(`${base}/api/auth/forgot-password`, {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ email: "missing@example.com" }),
+});
+const uVer = JSON.parse(store.get("nt:user:mrnobodytrader40@gmail.com"));
+uVer.emailVerified = true;
+store.set("nt:user:mrnobodytrader40@gmail.com", JSON.stringify(uVer));
+await fetch(`${base}/api/auth/resend-verification`, {
+  method: "POST",
+  headers: { "content-type": "application/json", origin: base, host: new URL(base).host },
+  body: JSON.stringify({ email: "mrnobodytrader40@gmail.com" }),
+});
+const uSusp = JSON.parse(store.get("nt:user:reset@example.com"));
+uSusp.status = "suspended";
+store.set("nt:user:reset@example.com", JSON.stringify(uSusp));
+await fetch(`${base}/api/auth/forgot-password`, {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ email: "reset@example.com" }),
+});
+
+const parsedOutcomes = emailLogs.map((l) => JSON.parse(l).outcome);
+for (const expected of ["resend_accepted", "resend_network_error", "resend_rejected", "skipped_missing_account", "skipped_already_verified", "skipped_suspended"]) {
+  assert(parsedOutcomes.includes(expected), `Missing diagnostic outcome ${expected}`);
+}
+for (const logLine of emailLogs) {
+  assert(!logLine.includes("@") && !logLine.includes("re_test_secret_key") && !logLine.includes("token=") && !logLine.includes("password123"), `Sensitive data leaked in log: ${logLine}`);
+}
 
 delete process.env.RESEND_API_KEY;
 const pending = await fetch(`${base}/api/auth/forgot-password`, {

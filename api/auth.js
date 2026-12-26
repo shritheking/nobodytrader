@@ -121,6 +121,14 @@ function isAllowedTestRecipient(email) {
   return Boolean(allowed) && String(email || "").trim().toLowerCase() === allowed;
 }
 
+function logEmailDelivery(action, outcome, status = 0) {
+  try {
+    const entry = { action, outcome };
+    if (status) entry.status = status;
+    console.info("[auth:email]", JSON.stringify(entry));
+  } catch { /* ignore */ }
+}
+
 async function sendResendEmail(email, subject, text) {
   if (!emailConfigured()) return { ok: false, status: 0, reason: "not_configured" };
   if (!isAllowedTestRecipient(email)) return { ok: false, status: 403, reason: "restricted" };
@@ -517,20 +525,33 @@ export default async function handler(req, res) {
         });
       }
       const raw = email ? await kv(["GET", `nt:user:${email}`]) : null;
-      if (raw) {
-        const token = randomBytes(32).toString("base64url");
-        await kv(["SET", `nt:reset:${email}`, JSON.stringify({
-          tokenHash: hashResetToken(token),
-          exp: Math.floor(Date.now() / 1000) + 1800,
-        }), "EX", 1800]);
-        const sendRes = await sendResetEmail(email, token);
-        if (!sendRes.ok) {
-          await kv(["DEL", `nt:reset:${email}`]);
-          return res.status(200).json({
-            ok: true,
-            delivery: "failed",
-            message: "Could not deliver email right now. Please try again later.",
-          });
+      if (!raw) {
+        logEmailDelivery("forgot-password", "skipped_missing_account");
+      } else {
+        const user = JSON.parse(raw);
+        if (user.status === "suspended") {
+          logEmailDelivery("forgot-password", "skipped_suspended");
+        } else {
+          const token = randomBytes(32).toString("base64url");
+          await kv(["SET", `nt:reset:${email}`, JSON.stringify({
+            tokenHash: hashResetToken(token),
+            exp: Math.floor(Date.now() / 1000) + 1800,
+          }), "EX", 1800]);
+          const sendRes = await sendResetEmail(email, token);
+          if (!sendRes.ok) {
+            logEmailDelivery(
+              "forgot-password",
+              sendRes.reason === "network_error" ? "resend_network_error" : "resend_rejected",
+              sendRes.status,
+            );
+            await kv(["DEL", `nt:reset:${email}`]);
+            return res.status(200).json({
+              ok: true,
+              delivery: "failed",
+              message: "Could not deliver email right now. Please try again later.",
+            });
+          }
+          logEmailDelivery("forgot-password", "resend_accepted", sendRes.status);
         }
       }
       return res.status(200).json({
@@ -590,9 +611,15 @@ export default async function handler(req, res) {
         });
       }
       const raw = await kv(["GET", `nt:user:${email}`]);
-      if (raw) {
+      if (!raw) {
+        logEmailDelivery("resend-verification", "skipped_missing_account");
+      } else {
         const user = JSON.parse(raw);
-        if (user.emailVerified !== true && user.status !== "suspended") {
+        if (user.status === "suspended") {
+          logEmailDelivery("resend-verification", "skipped_suspended");
+        } else if (user.emailVerified === true) {
+          logEmailDelivery("resend-verification", "skipped_already_verified");
+        } else {
           const token = randomBytes(32).toString("base64url");
           await kv(["SET", `nt:verify:${email}`, JSON.stringify({
             tokenHash: hashResetToken(token),
@@ -600,6 +627,11 @@ export default async function handler(req, res) {
           }), "EX", 1800]);
           const sendRes = await sendVerificationEmail(email, token);
           if (!sendRes.ok) {
+            logEmailDelivery(
+              "resend-verification",
+              sendRes.reason === "network_error" ? "resend_network_error" : "resend_rejected",
+              sendRes.status,
+            );
             await kv(["DEL", `nt:verify:${email}`]);
             return res.status(200).json({
               ok: true,
@@ -607,6 +639,7 @@ export default async function handler(req, res) {
               message: "Could not deliver email right now. Please try again later.",
             });
           }
+          logEmailDelivery("resend-verification", "resend_accepted", sendRes.status);
         }
       }
       return res.status(200).json({
