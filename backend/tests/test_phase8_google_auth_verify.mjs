@@ -381,7 +381,40 @@ try {
   await page.goto(`${baseUrl}/#profile`, { waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => document.body.textContent.includes("newg@example.com"));
 
-  console.log("PHASE 8 GOOGLE AUTH & RESEND VERIFICATION TESTS PASSED (20/20 scenarios)");
+  // Test legal footer on #signin, #signup, #forgot-password (mobile 390x844 + desktop 1366x768) and all 5 legal routes
+  await page.evaluate(() => localStorage.removeItem("mnt_u"));
+  await ctx.clearCookies();
+  await page.goto("about:blank");
+  for (const vp of [{ width: 390, height: 844 }, { width: 1366, height: 768 }]) {
+    await page.setViewportSize(vp);
+    for (const h of ["#signin", "#signup", "#forgot-password"]) {
+      await page.goto(`${baseUrl}/${h}`, { waitUntil: "domcontentloaded" });
+      await page.waitForSelector(".auth-ft-links a");
+      const linkCount = await page.locator(".auth-ft-links a").count();
+      assert(linkCount === 5, `Expected 5 legal/support footer links on ${h}, got ${linkCount}`);
+      const hasOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+      assert(!hasOverflow, `Horizontal overflow on ${h} at ${vp.width}x${vp.height}`);
+    }
+  }
+  for (const [route, expectedText] of [
+    ["#privacy", "Privacy Policy"],
+    ["#terms", "Terms of Service"],
+    ["#cookies", "Cookie Policy"],
+    ["#risk", "Risk Disclosure"],
+    ["#support", "Contact Support"],
+  ]) {
+    await page.goto(`${baseUrl}/${route}`, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction((t) => document.body.textContent.includes(t), expectedText);
+    const hasOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    assert(!hasOverflow, `Horizontal overflow on ${route}`);
+    if (route === "#support" || route === "#privacy" || route === "#terms") {
+      assert(await page.locator('a[href="mailto:mrnobodytrader40@gmail.com"]').count() >= 1, `Missing mailto support link on ${route}`);
+    }
+    const stillHasSupportPh = await page.evaluate(() => document.body.textContent.includes("[SUPPORT EMAIL ADDRESS]"));
+    assert(!stillHasSupportPh, `[SUPPORT EMAIL ADDRESS] placeholder must not remain on ${route}`);
+  }
+
+  console.log("PHASE 8 GOOGLE AUTH & RESEND VERIFICATION TESTS PASSED (25/25 scenarios)");
 } finally {
   if (browser) await browser.close();
   if (server) { server.closeAllConnections?.(); server.close(); }
