@@ -204,18 +204,32 @@ store.set(`nt:gmeet:oauth:${users.mentor1.id}`, JSON.stringify({
   connectedAt: new Date().toISOString(),
 }));
 
-// 1. Existing seed sessions default to nobody_meet
+// 1. Existing historical seed sessions remain preserved as nobody_meet without inventing Google Meet URLs
 const listAnon = await callSessions({ method: "GET" });
 assert(listAnon.status === 200 && listAnon.body.sessions.length >= 4, "Seed sessions missing");
-assert(listAnon.body.sessions.every((s) => s.meetingProvider === "nobody_meet" && !s.googleMeetUri && !s.meetCode), "Public sessions must default to nobody_meet and hide URLs/codes");
+assert(listAnon.body.sessions.every((s) => s.meetingProvider === "nobody_meet" && !s.googleMeetUri && !s.meetCode), "Public sessions must hide URLs and preserve historical provider");
 
-// 2. Nobody Meet regression: create standard nobody_meet session
-const nmCreate = await callSessions({
+// 2. Reject nobody_meet for new sessions and default omitted provider to google_meet
+const nmRejected = await callSessions({
   method: "POST",
   cookie: m1Cookie,
-  body: { title: "Nobody Meet Class", startTime: "2027-01-10T10:00:00Z", durationMinutes: 60, seatLimit: 10 },
+  body: { title: "Legacy Provider Attempt", meetingProvider: "nobody_meet", startTime: "2027-01-10T10:00:00Z", durationMinutes: 60, seatLimit: 10 },
 });
-assert(nmCreate.status === 201 && nmCreate.body.session.meetingProvider === "nobody_meet" && nmCreate.body.session.meetCode, "Nobody Meet session creation broken");
+assert(nmRejected.status === 422 && nmRejected.body.error === "invalid_provider", `Expected 422 invalid_provider, got ${nmRejected.status}`);
+
+const disconnectedMentor = await callSessions({
+  method: "POST",
+  cookie: m2Cookie,
+  body: { title: "Disconnected Mentor Class", startTime: "2027-01-10T10:00:00Z", durationMinutes: 60, seatLimit: 10 },
+});
+assert(disconnectedMentor.status === 400 && disconnectedMentor.body.error === "not_connected", `Expected 400 not_connected for disconnected mentor, got ${disconnectedMentor.status}`);
+
+const defaultGmCreate = await callSessions({
+  method: "POST",
+  cookie: m1Cookie,
+  body: { title: "Default Google Meet Class", startTime: "2027-01-10T10:00:00Z", durationMinutes: 60, seatLimit: 10 },
+});
+assert(defaultGmCreate.status === 201 && defaultGmCreate.body.session.meetingProvider === "google_meet" && defaultGmCreate.body.session.googleMeetUri.startsWith("https://meet.google.com/"), "Omitted meetingProvider must default to google_meet");
 
 // 3. Google API failure does NOT create broken session
 googleMeetMode = "error";
@@ -270,7 +284,7 @@ assert(myRsv.body.reservations.some((r) => r.sessionId === gmId && r.googleMeetU
 // 8. Cancellation ends Google Meet active conference and hides URL
 const cancelRes = await callSessions({ method: "PATCH", url: `/api/sessions/${gmId}`, query: { kind: "one", id: gmId }, cookie: m1Cookie, body: { status: "CANCELLED" } });
 assert(cancelRes.status === 200 && cancelRes.body.session.status === "CANCELLED", "Cancel failed");
-assert(endConfCalls.some((u) => u.includes("spaces/gm-space-1:endActiveConference")), "Expected endActiveConference call on cancel");
+assert(endConfCalls.some((u) => u.includes(`${gmCreate.body.session.googleMeetSpaceName}:endActiveConference`)), "Expected endActiveConference call on cancel");
 
 const stuAfterCancel = await callSessions({ method: "GET", url: `/api/sessions/${gmId}`, query: { kind: "one", id: gmId }, cookie: sCookie });
 assert(!stuAfterCancel.body.session.googleMeetUri, "Cancelled session must hide Google Meet URL");

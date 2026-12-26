@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { createHmac } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 
 function assert(cond, msg) {
   if (!cond) throw new Error(msg);
@@ -11,8 +11,17 @@ const sets = new Map();
 const lockLog = [];
 const realFetch = globalThis.fetch;
 
+let spaceSeq = 0;
 globalThis.fetch = async (url, options = {}) => {
   const target = String(url);
+  if (target === "https://oauth2.googleapis.com/token") {
+    return { ok: true, status: 200, json: async () => ({ access_token: "phase6-access-tok", expires_in: 3600 }) };
+  }
+  if (target.startsWith("https://meet.googleapis.com/v2/spaces")) {
+    if (target.endsWith(":endActiveConference")) return { ok: true, status: 200, json: async () => ({}) };
+    spaceSeq += 1;
+    return { ok: true, status: 200, json: async () => ({ name: `spaces/p6-${spaceSeq}`, meetingUri: `https://meet.google.com/p6-meet-00${spaceSeq}`, meetingCode: `p6-meet-00${spaceSeq}` }) };
+  }
   if (!target.startsWith("https://kv.phase6.test")) return realFetch(url, options);
   const command = JSON.parse(options.body);
   const [op, key, a, b, c, d] = command;
@@ -100,6 +109,10 @@ process.env.KV_REST_API_TOKEN = "phase6-kv-token";
 process.env.ADMIN_EMAILS = "admin@example.com";
 process.env.MENTOR_EMAILS = "mentor1@example.com,mentor2@example.com";
 process.env.ALLOWED_ORIGINS = "https://trusted.nobodytrader.test";
+process.env.GOOGLE_CLIENT_ID = "phase6-client-id";
+process.env.GOOGLE_CLIENT_SECRET = "phase6-client-secret";
+process.env.GOOGLE_OAUTH_REDIRECT_URI = "https://trusted.nobodytrader.test/api/google-meet?action=callback";
+process.env.GOOGLE_TOKEN_ENC_KEY = randomBytes(32).toString("hex");
 
 const users = {
   admin: { id: "usr-admin", email: "admin@example.com", name: "Admin", role: "admin", status: "active", tokenVersion: 1 },
@@ -127,8 +140,15 @@ function tokenFor(user) {
 
 const { readSessions, withKvLock } = await import("../../api/_workspace.js");
 const { default: authHandler } = await import("../../api/auth.js");
-const { default: meetHandler } = await import("../../api/meet-signaling.js");
+const { encryptToken, GOOGLE_MEET_SCOPE } = await import("../../api/google-meet.js");
 const { default: sessionsHandler } = await import("../../api/sessions.js");
+
+store.set(`nt:gmeet:oauth:${users.mentor1.id}`, JSON.stringify({
+  userId: users.mentor1.id,
+  encryptedRefreshToken: encryptToken("phase6-refresh-tok"),
+  scope: GOOGLE_MEET_SCOPE,
+  connectedAt: new Date().toISOString(),
+}));
 
 const server = createServer((req, res) => {
   const chunks = [];
@@ -164,7 +184,6 @@ const server = createServer((req, res) => {
       if (m) req.query.action = m[1];
       await authHandler(req, fakeRes);
     } else if (url.pathname.startsWith("/api/sessions")) await sessionsHandler(req, fakeRes);
-    else if (url.pathname.startsWith("/api/meet-signaling")) await meetHandler(req, fakeRes);
     else { res.statusCode = 404; res.end(); }
   });
 });
@@ -224,7 +243,6 @@ try {
 
   // Test 6: Concurrent atomic seat reservations (3 students racing for 2 seats)
   const limitedId = mixedBatch[3].data.session.id;
-  const limitedCode = mixedBatch[3].data.session.meetCode;
   const rsvRace = await Promise.all([
     api(`/api/sessions/${limitedId}/reserve`, { method: "POST", user: users.s1 }),
     api(`/api/sessions/${limitedId}/reserve`, { method: "POST", user: users.s2 }),
@@ -270,63 +288,6 @@ try {
   const getNoOrigin = await api("/api/sessions", { user: users.mentor1, omitOrigin: true });
   assert(getNoOrigin.status === 200, "Test 8 failed: GET affected by CSRF check");
 
-  // Test 9 & 10: Duplicate peer IDs + multi-tab removal/ban
-  const mJoin = await api("/api/meet-signaling?action=join", { method: "POST", user: users.mentor1, body: { code: limitedCode } });
-  const tab1Join = await api("/api/meet-signaling?action=join", { method: "POST", user: users.s1, body: { code: limitedCode } });
-  const tab2Join = await api("/api/meet-signaling?action=join", { method: "POST", user: users.s1, body: { code: limitedCode } });
-  assert(tab1Join.status === 200 && tab2Join.status === 200 && tab1Join.data.peerId !== tab2Join.data.peerId, "Test 9 failed: join failed");
-  const mPollEvict = await api(`/api/meet-signaling?action=poll&code=${limitedCode}&peerId=${mJoin.data.peerId}`, { user: users.mentor1 });
-  assert(mPollEvict.data.messages.some((m) => m.type === "peer-left" && m.peerId === tab1Join.data.peerId), "Test 9 failed: peer-left not broadcast for evicted tab1");
-  const presenceMap = JSON.parse(store.get(`nt:meet:presence:${limitedCode}`) || "{}");
-  const s1Peers = Object.values(presenceMap).map((v) => JSON.parse(v)).filter((p) => p.userId === users.s1.id);
-  assert(s1Peers.length === 1 && s1Peers[0].peerId === tab2Join.data.peerId, "Test 9 failed: duplicate peerId remained in presence");
-
-  // Remove tab2 -> tab1 old peerId AND tab2 are both blocked from signal/poll
-  const remS1 = await api("/api/meet-signaling?action=host-control", {
-    method: "POST", user: users.mentor1, body: { code: limitedCode, peerId: mJoin.data.peerId, control: "remove", targetPeerId: tab2Join.data.peerId },
-  });
-  assert(remS1.status === 200, "Test 10 failed: remove failed");
-  const sigTab1 = await api("/api/meet-signaling?action=signal", {
-    method: "POST", user: users.s1, body: { code: limitedCode, peerId: tab1Join.data.peerId, to: mJoin.data.peerId, type: "offer", payload: {} },
-  });
-  const sigTab2 = await api("/api/meet-signaling?action=signal", {
-    method: "POST", user: users.s1, body: { code: limitedCode, peerId: tab2Join.data.peerId, to: mJoin.data.peerId, type: "offer", payload: {} },
-  });
-  const pollTab1 = await api(`/api/meet-signaling?action=poll&code=${limitedCode}&peerId=${tab1Join.data.peerId}`, { user: users.s1 });
-  assert(sigTab1.status === 403 && sigTab2.status === 403 && pollTab1.status === 403, "Test 10 failed: removed user other tab communicated");
-
-  // Test 11, 12, 13: Chat, Signal, Poll rate limiting
-  process.env.MEET_CHAT_RATE_LIMIT = "3";
-  process.env.MEET_SIGNAL_RATE_LIMIT = "4";
-  process.env.MEET_POLL_RATE_LIMIT = "4";
-  for (let i = 0; i < 3; i++) {
-    assert((await api("/api/meet-signaling?action=chat", { method: "POST", user: users.mentor1, body: { code: limitedCode, peerId: mJoin.data.peerId, text: `hi ${i}` } })).status === 200, "Chat before limit failed");
-  }
-  assert((await api("/api/meet-signaling?action=chat", { method: "POST", user: users.mentor1, body: { code: limitedCode, peerId: mJoin.data.peerId, text: "over" } })).status === 429, "Test 11 failed: chat 429 expected");
-  for (let i = 0; i < 4; i++) {
-    assert((await api("/api/meet-signaling?action=signal", { method: "POST", user: users.mentor1, body: { code: limitedCode, peerId: mJoin.data.peerId, to: "x", type: "ice", payload: {} } })).status === 200, "Signal before limit failed");
-  }
-  assert((await api("/api/meet-signaling?action=signal", { method: "POST", user: users.mentor1, body: { code: limitedCode, peerId: mJoin.data.peerId, to: "x", type: "ice", payload: {} } })).status === 429, "Test 12 failed: signal 429 expected");
-  for (let i = 0; i < 3; i++) { // already polled once above
-    assert((await api(`/api/meet-signaling?action=poll&code=${limitedCode}&peerId=${mJoin.data.peerId}`, { user: users.mentor1 })).status === 200, "Poll before limit failed");
-  }
-  assert((await api(`/api/meet-signaling?action=poll&code=${limitedCode}&peerId=${mJoin.data.peerId}`, { user: users.mentor1 })).status === 429, "Test 13 failed: poll 429 expected");
-
-  // Test 14 & 15: Meeting index cleanup (ended, cancelled, expired removed; active kept)
-  const activeMeet = await api("/api/meet-signaling?action=create-meeting", { method: "POST", user: users.mentor1, body: { title: "Active Room" } });
-  const expMeet = await api("/api/meet-signaling?action=create-meeting", {
-    method: "POST", user: users.mentor1, body: { title: "Expired Room", startTime: new Date(Date.now() - 120 * 60_000).toISOString(), durationMinutes: 30 },
-  });
-  await api("/api/meet-signaling?action=host-control", {
-    method: "POST", user: users.mentor1, body: { code: limitedCode, peerId: mJoin.data.peerId, control: "end" },
-  });
-  const listRes = await api("/api/meet-signaling?action=list-meetings", { user: users.mentor1 });
-  const idxAfter = sets.get("nt:meet:index");
-  assert(idxAfter.has(activeMeet.data.meeting.code), "Test 14 failed: active meeting removed from index");
-  assert(!idxAfter.has(limitedCode), "Test 14 failed: ended meeting remained in index");
-  assert(!idxAfter.has(expMeet.data.meeting.code), "Test 14 failed: expired meeting remained in index");
-  assert(listRes.data.meetings.some((m) => m.code === activeMeet.data.meeting.code), "Test 14/15 failed: active meeting missing from list");
-
   // Test 16: Redis lock unique UUID tokens, EX TTL, and expired owner cannot delete newer lock
   lockLog.length = 0;
   let innerChecked = false;
@@ -343,20 +304,6 @@ try {
   const acquiredLogs = lockLog.filter((x) => x.acquired);
   const tokens = new Set(acquiredLogs.map((x) => x.token));
   assert(tokens.size === acquiredLogs.length && acquiredLogs.every((x) => x.ttl === 5), "Test 16 failed: lock tokens not unique or TTL != 5");
-
-  // Test 17: Join timeout rejects with HTTP 503 and does NOT continue unlocked or create peer
-  const activeCode = activeMeet.data.meeting.code;
-  const joinLockKey = `nt:meet:joinlock:${activeCode}:${users.s2.id}`;
-  const s2SesRow = (await readSessions()).find((s) => s.meetCode === activeCode);
-  store.set(`nt:ws:rsv:${s2SesRow.id}:${users.s2.id}`, JSON.stringify({ userId: users.s2.id, sessionId: s2SesRow.id }));
-  store.set(joinLockKey, "stuck-other-request-token");
-  const timeoutJoin = await api("/api/meet-signaling?action=join", {
-    method: "POST", user: users.s2, body: { code: activeCode },
-  });
-  assert(timeoutJoin.status === 503 && timeoutJoin.data.error === "lock_timeout", `Test 17 failed: expected 503 lock_timeout, got ${timeoutJoin.status}`);
-  const activePresence = JSON.parse(store.get(`nt:meet:presence:${activeCode}`) || "{}");
-  assert(!Object.values(activePresence).some((v) => JSON.parse(v).userId === users.s2.id), "Test 17 failed: timed-out join created a peer unlocked");
-  store.delete(joinLockKey);
 
   // Test 18: Concurrent create and cancel
   const cancelTarget = await api("/api/sessions", { method: "POST", user: users.mentor1, body: { title: "To Cancel Concurrently", seatLimit: 5 } });

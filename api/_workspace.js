@@ -211,12 +211,6 @@ export function cors(res, req, extraHeaders = []) {
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,PATCH,DELETE,OPTIONS");
 }
 
-function meetingCode() {
-  const letters = "abcdefghijklmnopqrstuvwxyz";
-  const part = (n) => Array.from({ length: n }, () => letters[randomInt(letters.length)]).join("");
-  return `${part(3)}-${part(4)}-${part(3)}`;
-}
-
 export function roleForEmail(email) {
   const normalized = String(email || "").toLowerCase();
   const admins = (process.env.ADMIN_EMAILS || "")
@@ -227,36 +221,12 @@ export function roleForEmail(email) {
   return mentors.includes(normalized) ? "mentor" : "member";
 }
 
-async function ensureMeet(session) {
-  if (!kvConfigured() || !session.meetCode) return;
-  const key = `nt:meet:${session.meetCode}`;
-  const existing = await kv(["GET", key]);
-  if (existing) return;
-  const meeting = {
-    id: `meet-${session.id}`,
-    code: session.meetCode,
-    title: session.title,
-    agenda: session.description || "",
-    hostName: session.instructor || "Host",
-    hostUserId: "",
-    startTime: session.scheduledAt || null,
-    durationMinutes: session.durationMinutes || 60,
-    timezone: "Asia/Kolkata",
-    status: "scheduled",
-    provider: "nobody-meet",
-    joinPath: `/sessions?meet=${session.meetCode}`,
-    createdAt: new Date().toISOString(),
-  };
-  await kv(["SET", key, JSON.stringify(meeting)]);
-  await kv(["SADD", "nt:meet:index", session.meetCode]);
-}
-
 export async function ensureSeeded() {
   if (!kvConfigured()) return false;
   const seeded = await kv(["GET", "nt:ws:seeded"]);
   const version = await kv(["GET", "nt:ws:seed_version"]);
   if (seeded && version === "html-v7") return true;
-  const sessions = SESSIONS_SEED.map((s) => ({ ...s, meetCode: meetingCode() }));
+  const sessions = SESSIONS_SEED.map((s) => ({ ...s }));
   await kv(["SET", "nt:ws:watchlist", JSON.stringify(WATCHLIST_SEED)]);
   await kv(["SET", "nt:ws:trades", JSON.stringify(TRADES_SEED)]);
   await kv(["SET", "nt:ws:positions", JSON.stringify([])]);
@@ -278,7 +248,6 @@ export async function ensureSeeded() {
       createdAt: new Date().toISOString(),
     }));
     await kv(["SET", `nt:ws:chat:${session.id}`, JSON.stringify(messages)]);
-    await ensureMeet(session);
   }
   await kv(["SET", "nt:ws:seeded", new Date().toISOString()]);
   await kv(["SET", "nt:ws:seed_version", "html-v7"]);
@@ -528,4 +497,4 @@ export function notConfigured(res) {
   });
 }
 
-export { meetingCode, ensureMeet, randomUUID };
+export { randomUUID };

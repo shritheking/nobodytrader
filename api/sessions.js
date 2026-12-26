@@ -6,13 +6,11 @@ import {
   SESSIONS_SEED,
   cors,
   marketSessionsNow,
-  ensureMeet,
   ensureSeeded,
   isAdmin,
   currentUser,
   kv,
   kvConfigured,
-  meetingCode,
   notConfigured,
   randomUUID,
   bodyErrorResponse,
@@ -127,20 +125,10 @@ async function seatsTaken(sessionId) {
   return Number(count || 0);
 }
 
-async function canSeeMeetCode(user, session) {
+async function canSeeGoogleMeet(user, session) {
   if (!user || !session) return false;
-  if (session.meetingProvider !== "google_meet" && !session.meetCode) return false;
-  if (session.meetingProvider === "google_meet" && !session.googleMeetUri) return false;
+  if (session.meetingProvider !== "google_meet" || !session.googleMeetUri) return false;
   if (["COMPLETED", "CANCELLED", "ENDED", "EXPIRED"].includes(session.status)) return false;
-  if (session.meetCode && kvConfigured()) {
-    const rawMeet = await kv(["GET", `nt:meet:${session.meetCode}`]);
-    if (rawMeet) {
-      try {
-        const meet = JSON.parse(rawMeet);
-        if (["cancelled", "ended", "expired"].includes(meet.status)) return false;
-      } catch { /* ignore */ }
-    }
-  }
   if (user.role === "admin") return true;
   if (user.role === "mentor" && (!session.hostUserId || session.hostUserId === user.id)) return true;
   if (!kvConfigured()) return false;
@@ -150,13 +138,10 @@ async function canSeeMeetCode(user, session) {
 
 async function sessionForUser(session, seatsTaken, user) {
   const item = publicSession(session, seatsTaken);
-  if (await canSeeMeetCode(user, session)) {
-    if (session.meetCode) item.meetCode = session.meetCode;
-    if (session.meetingProvider === "google_meet" && session.googleMeetUri) {
-      item.googleMeetUri = session.googleMeetUri;
-      if (user.role === "admin" || (user.role === "mentor" && session.hostUserId === user.id)) {
-        item.googleMeetSpaceName = session.googleMeetSpaceName || "";
-      }
+  if (await canSeeGoogleMeet(user, session)) {
+    item.googleMeetUri = session.googleMeetUri;
+    if (user.role === "admin" || (user.role === "mentor" && session.hostUserId === user.id)) {
+      item.googleMeetSpaceName = session.googleMeetSpaceName || "";
     }
   }
   return item;
@@ -204,11 +189,8 @@ export default async function handler(req, res) {
           day: session.day || "",
           timeLabel: session.timeLabel || "",
         });
-        if (await canSeeMeetCode(user, session)) {
-          if (session.meetCode) item.meetCode = session.meetCode;
-          if (session.meetingProvider === "google_meet" && session.googleMeetUri) {
-            item.googleMeetUri = session.googleMeetUri;
-          }
+        if (await canSeeGoogleMeet(user, session)) {
+          item.googleMeetUri = session.googleMeetUri;
         }
         reservations.push(item);
       }
@@ -374,34 +356,6 @@ export default async function handler(req, res) {
             await endMeetConferenceForUser(actor, session.googleMeetSpaceName).catch(() => null);
           }
         }
-        if (session.meetCode) {
-          const rawMeet = await kv(["GET", `nt:meet:${session.meetCode}`]);
-          if (rawMeet) {
-            try {
-              const meet = JSON.parse(rawMeet);
-              meet.title = session.title;
-              if (session.durationMinutes) meet.durationMinutes = session.durationMinutes;
-              if (session.startTime) meet.startTime = session.startTime;
-              if (session.description != null) meet.agenda = session.description;
-              if (session.status === "CANCELLED") {
-                meet.status = "cancelled";
-                await kv(["DEL", `nt:meet:presence:${session.meetCode}`]);
-                await kv(["SREM", "nt:meet:index", session.meetCode]);
-              } else if (session.status === "COMPLETED" || session.status === "ENDED") {
-                meet.status = "ended";
-                await kv(["DEL", `nt:meet:presence:${session.meetCode}`]);
-                await kv(["SREM", "nt:meet:index", session.meetCode]);
-              } else if (session.status === "LIVE") {
-                meet.status = "live";
-              } else if (session.status === "UPCOMING" && meet.status === "cancelled") {
-                meet.status = "scheduled";
-              }
-              await kv(["SET", `nt:meet:${session.meetCode}`, JSON.stringify(meet)]);
-            } catch { /* ignore */ }
-          } else if (session.status === "LIVE" || session.status === "UPCOMING") {
-            await ensureMeet(session);
-          }
-        }
         return res.status(200).json({
           ok: true,
           session: await sessionForUser(session, taken, viewer || actor),
@@ -453,21 +407,18 @@ export default async function handler(req, res) {
       if (!Number.isFinite(rawLimit) || rawLimit < 1) {
         return fail(res, 422, "invalid_seat_limit", "Seat limit must be at least 1.");
       }
-      const meetingProvider = body.meetingProvider != null ? String(body.meetingProvider).trim() : "nobody_meet";
-      if (!["nobody_meet", "google_meet"].includes(meetingProvider)) {
-        return fail(res, 422, "invalid_provider", "Meeting provider must be nobody_meet or google_meet.");
+      const rawProvider = body.meetingProvider != null ? String(body.meetingProvider).trim() : "google_meet";
+      if (rawProvider !== "google_meet") {
+        return fail(res, 422, "invalid_provider", "Only Google Meet is supported for new sessions.");
       }
+      const meetingProvider = "google_meet";
       const nextStatus = String(body.status || "UPCOMING").toUpperCase();
-      let googleMeetUri = "";
-      let googleMeetSpaceName = "";
-      if (meetingProvider === "google_meet") {
-        const spaceRes = await createMeetSpaceForUser(actor.id, { accessType: body.googleAccessType });
-        if (!spaceRes.ok) {
-          return fail(res, spaceRes.status || 502, spaceRes.error || "google_meet_error", spaceRes.message || "Could not create Google Meet space.");
-        }
-        googleMeetUri = spaceRes.space.meetingUri;
-        googleMeetSpaceName = spaceRes.space.spaceName;
+      const spaceRes = await createMeetSpaceForUser(actor.id, { accessType: body.googleAccessType });
+      if (!spaceRes.ok) {
+        return fail(res, spaceRes.status || 502, spaceRes.error || "google_meet_error", spaceRes.message || "Could not create Google Meet space.");
       }
+      const googleMeetUri = spaceRes.space.meetingUri;
+      const googleMeetSpaceName = spaceRes.space.spaceName;
       const session = {
         id: `ses-${randomUUID().replace(/-/g, "").slice(0, 10)}`,
         day: String(body.day || "").slice(0, 12),
@@ -484,7 +435,6 @@ export default async function handler(req, res) {
         requiredTier: String(body.requiredTier || "Free").slice(0, 24),
         seatLimit: Math.min(500, Math.round(rawLimit)),
         meetingProvider,
-        meetCode: meetingProvider === "nobody_meet" ? meetingCode() : "",
         googleMeetUri,
         googleMeetSpaceName,
         hostUserId: actor.id || "",
@@ -492,31 +442,12 @@ export default async function handler(req, res) {
       };
       await ensureSeeded();
       await createSessionRecord(session);
-      if (session.meetCode) {
-        await ensureMeet(session);
-      }
-      if (session.meetCode && (startTime || session.status === "LIVE" || body.agenda)) {
-        const rawMeet = await kv(["GET", `nt:meet:${session.meetCode}`]);
-        if (rawMeet) {
-          try {
-            const m = JSON.parse(rawMeet);
-            if (startTime) m.startTime = startTime;
-            if (body.agenda || session.description) m.agenda = String(body.agenda || session.description).slice(0, 2000);
-            if (session.hostUserId) m.hostUserId = session.hostUserId;
-            if (session.status === "LIVE") m.status = "live";
-            await kv(["SET", `nt:meet:${session.meetCode}`, JSON.stringify(m)]);
-          } catch { /* ignore */ }
-        }
-      }
       await writeJson(`nt:ws:chat:${session.id}`, CHAT_SEED.map((m) => ({
         id: `${session.id}-${m.id}`, user: m.user, text: m.text, createdAt: new Date().toISOString(),
       })));
       const created = publicSession(session, 0);
-      if (session.meetCode) created.meetCode = session.meetCode;
-      if (session.meetingProvider === "google_meet" && session.googleMeetUri) {
-        created.googleMeetUri = session.googleMeetUri;
-        created.googleMeetSpaceName = session.googleMeetSpaceName;
-      }
+      created.googleMeetUri = session.googleMeetUri;
+      created.googleMeetSpaceName = session.googleMeetSpaceName;
       return res.status(201).json({ ok: true, session: created });
     }
     return fail(res, 405, "method_not_allowed", "Method not supported.");

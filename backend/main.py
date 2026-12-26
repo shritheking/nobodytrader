@@ -8,7 +8,6 @@ from api.routes.auth import router as auth_router
 from api.routes.charts import router as charts_router
 from api.routes.fyers import router as fyers_router
 from api.routes.market_data import router as market_router
-from api.routes.meet import router as meet_router
 from api.routes.sessions import router as sessions_router
 from api.routes.trading import router as trading_router
 from api.routes.zoom import router as zoom_router
@@ -35,7 +34,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="MR NOBODY TRADER — Backend API",
     version="1.0.0",
-    description="Auth, Nobody Meet live classroom, live chart and FYERS market data (no order execution).",
+    description="Auth, Google Meet classroom, live chart and FYERS market data (no order execution).",
     lifespan=lifespan,
 )
 
@@ -53,7 +52,6 @@ app.include_router(auth_router)
 app.include_router(fyers_router)
 app.include_router(market_router)
 app.include_router(charts_router)
-app.include_router(meet_router)
 app.include_router(sessions_router)
 app.include_router(trading_router)
 app.include_router(zoom_router)

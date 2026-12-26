@@ -114,7 +114,6 @@ const mCookie = cookiePair(users.mentor), sCookie = cookiePair(users.student);
 const htmlBytes = readFileSync(path.resolve("pipforge_trading_chart_v7.html"), "utf8");
 const gmeetMod = await import("../../api/google-meet.js");
 const { default: sessionsHandler } = await import("../../api/sessions.js");
-const { default: meetHandler } = await import("../../api/meet-signaling.js");
 
 store.set(`nt:gmeet:oauth:${users.mentor.id}`, JSON.stringify({
   userId: users.mentor.id,
@@ -144,7 +143,6 @@ const server = createServer((req, res) => {
     });
   };
   if (url.pathname === "/api/google-meet") return dispatch(gmeetMod.default);
-  if (url.pathname === "/api/meet-signaling") return dispatch(meetHandler);
   if (url.pathname.startsWith("/api/sessions")) {
     const m = url.pathname.match(/^\/api\/sessions\/([^/]+)(?:\/(reserve|reservations))?$/);
     const extraQ = url.pathname === "/api/sessions/reservations" ? { kind: "mine" } : m ? { kind: m[2] === "reserve" ? "reserve" : m[2] === "reservations" ? "session-reservations" : "one", id: m[1] } : {};
@@ -170,29 +168,19 @@ try {
   // Intercept external https://meet.google.com navigation so tests stay offline
   await sCtx.route("https://meet.google.com/**", (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<h1>Mock Google Meet</h1>" }));
 
-  // 1. Mentor selects Google Meet and creates a Google Meet session
+  // 1. Mentor schedules Google Meet session (no provider selector; Google Meet only)
   await mPage.goto(`${baseUrl}/#sessions`, { waitUntil: "domcontentloaded" });
   await mPage.evaluate((usr) => localStorage.setItem("mnt_u", JSON.stringify(usr)), users.mentor);
   await mPage.reload({ waitUntil: "domcontentloaded" });
   await mPage.waitForSelector("#mcNewBtn", { timeout: 10000 });
   await mPage.click("#mcNewBtn");
-  await mPage.waitForSelector("#mcProvider", { timeout: 5000 });
-  await mPage.selectOption("#mcProvider", "google_meet");
+  await mPage.waitForSelector("#mcTitle", { timeout: 5000 });
+  assert((await mPage.locator("#mcProvider").count()) === 0, "Provider selector must be removed in Google Meet-only mode");
   await mPage.fill("#mcTitle", "E2E Google Meet Class");
   await mPage.fill("#mcDate", "2027-02-15");
   await mPage.fill("#mcTime", "14:00");
   await mPage.click('#mcForm button[type="submit"]');
   await mPage.waitForFunction(() => document.body.innerText.includes("E2E Google Meet Class") && document.body.innerText.includes("https://meet.google.com/"), null, { timeout: 10000 });
-
-  // Also create a Nobody Meet session to verify regression
-  await mPage.click("#mcNewBtn");
-  await mPage.waitForSelector("#mcProvider", { timeout: 5000 });
-  await mPage.selectOption("#mcProvider", "nobody_meet");
-  await mPage.fill("#mcTitle", "E2E Nobody Meet Class");
-  await mPage.fill("#mcDate", "2027-02-16");
-  await mPage.fill("#mcTime", "14:00");
-  await mPage.click('#mcForm button[type="submit"]');
-  await mPage.waitForFunction(() => document.body.innerText.includes("E2E Nobody Meet Class"), null, { timeout: 10000 });
 
   // 2. Unauthorized student cannot see Join Google Meet and forged click closes temp tab
   await sPage.goto(`${baseUrl}/#sessions`, { waitUntil: "domcontentloaded" });
@@ -252,20 +240,10 @@ try {
   await sPage.click("[data-gmeet-fallback-close]");
   await sPage.evaluate(() => { if (window.__origOpen) window.open = window.__origOpen; });
 
-  // 6. Existing Nobody Meet Join behavior remains unchanged
-  const nmSessionId = await sPage.evaluate(() => {
-    const cards = [...document.querySelectorAll("#liveSessionsGrid .card")];
-    const card = cards.find((c) => c.innerText.includes("E2E Nobody Meet Class"));
-    return card.querySelector("[data-reserve]").dataset.reserve;
-  });
-  await sPage.click(`[data-reserve="${nmSessionId}"]`);
-  const nmJoinSel = `#liveSessionsGrid [data-join]`;
-  await sPage.waitForSelector(nmJoinSel, { timeout: 10000 });
-  await sPage.click(nmJoinSel);
-  await sPage.waitForSelector('[data-a="join"]', { timeout: 10000 });
-  await sPage.click('[data-a="join"]');
-  await sPage.waitForSelector(".gm-dock", { timeout: 10000 });
-  assert((await sPage.locator("#gmeetFallback").count()) === 0, "Nobody Meet must not trigger Google Meet fallback");
+  // 6. No built-in Nobody Meet UI remains and trading chart / auth routes work
+  assert((await sPage.locator(".room, .gm-dock, .gm-stage, [data-join]").count()) === 0, "Built-in Nobody Meet UI must be completely removed");
+  await sPage.goto(`${baseUrl}/#chart`, { waitUntil: "domcontentloaded" });
+  await sPage.waitForSelector("#cv", { timeout: 10000 });
 
   await mCtx.close();
   await sCtx.close();
