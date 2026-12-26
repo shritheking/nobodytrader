@@ -492,10 +492,12 @@ export default async function handler(req, res) {
   if (req.method === "GET") {
     const channelId = String(url.searchParams.get("channel") || "general").trim();
     if (action === "channels") {
+      const notif = await computeUnread(user.id, role, user.tier);
       return res.status(200).json({
         ok: true,
         channels: visibleChannelsFor(role, user.tier),
         me: { id: user.id, name: user.name, handle: user.handle, role, roleLabel: displayRoleLabel(role), tier: user.tier || "Free", muted: Boolean(mute) },
+        ...notif,
       });
     }
 
@@ -556,15 +558,15 @@ export default async function handler(req, res) {
       const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(100, Math.floor(rawLimit))) : 50;
       const beforeId = String(url.searchParams.get("before") || "").trim();
 
-      await upsertMemberAndPresence(user, role, channelId);
-      const seq = Number((await kv(["GET", K_SEQ])) || 0);
-      await kv(["HSET", kRead(user.id), channelId, String(seq)]);
-
-      const [{ messages, hasMore }, members, notif] = await Promise.all([
+      const [seqRaw, { messages, hasMore }, members, notif] = await Promise.all([
+        kv(["GET", K_SEQ]),
         loadChannelMessages(channelId, limit, beforeId),
         action === "state" ? buildDirectory("") : Promise.resolve(undefined),
         computeUnread(user.id, role, user.tier),
+        upsertMemberAndPresence(user, role, channelId),
       ]);
+      const seq = Number(seqRaw || 0);
+      await kv(["HSET", kRead(user.id), channelId, String(seq)]);
 
       return res.status(200).json({
         ok: true,
@@ -587,8 +589,11 @@ export default async function handler(req, res) {
       }
       const rawSince = Number(url.searchParams.get("sinceSeq"));
       const sinceSeq = Number.isFinite(rawSince) ? Math.max(0, Math.floor(rawSince)) : 0;
-      await upsertMemberAndPresence(user, role, channelId);
-      const currentSeq = Number((await kv(["GET", K_SEQ])) || 0);
+      const [seqRaw] = await Promise.all([
+        kv(["GET", K_SEQ]),
+        upsertMemberAndPresence(user, role, channelId),
+      ]);
+      const currentSeq = Number(seqRaw || 0);
       if (currentSeq > sinceSeq) {
         await kv(["HSET", kRead(user.id), channelId, String(currentSeq)]);
       }

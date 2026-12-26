@@ -518,7 +518,16 @@ if (pwPath && chromePath && existsSync(chromePath)) {
     }
     if (u.pathname === "/api/sessions") {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, sessions: [] }));
+      res.end(JSON.stringify({
+        ok: true,
+        sessions: [{
+          id: "ses-live-1",
+          title: "London Live Room",
+          meetingProvider: "google_meet",
+          googleMeetUri: "https://meet.google.com/abc-defg-hij",
+          status: "LIVE",
+        }],
+      }));
       return;
     }
     if (u.pathname === "/api/community") {
@@ -551,17 +560,87 @@ if (pwPath && chromePath && existsSync(chromePath)) {
     await ctx2.addCookies([{ name: "nt_session", value: decodeURIComponent(cBob.split("=")[1]), url: baseUrl }]);
     const p1 = await ctx1.newPage();
     const p2 = await ctx2.newPage();
+    const p1Errors = [];
+    p1.on("console", (m) => { if (m.type() === "error") p1Errors.push(m.text()); });
+    p1.on("pageerror", (e) => p1Errors.push(e.message));
+
+    let sessionsReqCount = 0;
+    await p1.route("**/api/sessions", async (route) => {
+      sessionsReqCount += 1;
+      await route.continue();
+    });
 
     await p1.goto(`${baseUrl}/#community`, { waitUntil: "domcontentloaded" });
     await p2.goto(`${baseUrl}/#community`, { waitUntil: "domcontentloaded" });
-    await p1.waitForSelector("#mi:not([disabled])");
-    await p2.waitForSelector("#mi:not([disabled])");
+    try {
+      await p1.waitForSelector("#mi:not([disabled])", { timeout: 6000 });
+    } catch (err) {
+      const dbg = await p1.evaluate(() => ({
+        U,
+        me: commState.me,
+        err: commState.error,
+        chLen: commState.channels.length,
+        miDis: document.getElementById("mi")?.disabled,
+        banner: document.getElementById("commBannerWrap")?.textContent,
+      }));
+      throw new Error(`p1 #mi disabled: ${JSON.stringify(dbg)} | errors=${JSON.stringify(p1Errors)}`);
+    }
+    await p2.waitForSelector("#mi:not([disabled])", { timeout: 6000 });
+
+    // Live class room should load with Google Meet info and cache across channel switches
+    await p1.waitForFunction(() => document.querySelector(".dc-vc-top")?.textContent?.includes("London Live Room"));
+
+    // Focus composer and type draft while polling & receiving message from p2
+    await p1.focus("#mi");
+    await p1.fill("#mi", "Draft while polling");
+    const composerIdentityBefore = await p1.evaluate(() => {
+      window.__origMi = document.getElementById("mi");
+      window.__appRedraws = 0;
+      const obs = new MutationObserver((muts) => {
+        for (const m of muts) {
+          if (m.target.id === "app") window.__appRedraws += 1;
+        }
+      });
+      obs.observe(document.getElementById("app"), { childList: true });
+      return true;
+    });
+    assert(composerIdentityBefore, "Failed to attach observer");
 
     const uniqueMsg = `Cross-browser live hello ${Date.now()}`;
-    await p1.fill("#mi", uniqueMsg);
-    await p1.click("#csd");
-    await p1.waitForFunction((t) => document.querySelector("#ms")?.textContent?.includes(t), uniqueMsg);
-    await p2.waitForFunction((t) => document.querySelector("#ms")?.textContent?.includes(t), uniqueMsg, { timeout: 6000 });
+    await p2.fill("#mi", uniqueMsg);
+    await p2.click("#csd");
+    await p1.waitForFunction((t) => document.querySelector("#ms")?.textContent?.includes(t), uniqueMsg, { timeout: 6000 });
+
+    // Verify composer element identity, focus, typed draft, and zero full #app redraws!
+    const stability = await p1.evaluate(() => ({
+      sameComposerNode: document.getElementById("mi") === window.__origMi,
+      stillFocused: document.activeElement === window.__origMi,
+      draftValue: document.getElementById("mi")?.value,
+      appRedraws: window.__appRedraws,
+    }));
+    assert(stability.sameComposerNode, "Composer DOM node was recreated during polling!");
+    assert(stability.stillFocused, "Composer lost focus during polling!");
+    assert(stability.draftValue === "Draft while polling", `Typed draft lost: ${stability.draftValue}`);
+    assert(stability.appRedraws === 0, `Full #app DOM redraw occurred (${stability.appRedraws})!`);
+
+    // Repeated channel switching should not recreate composer or re-fetch /api/sessions
+    await p1.click('[data-ch="announcements"]');
+    await p1.waitForFunction(() => document.getElementById("commHdrTitle")?.textContent === "announcements");
+    await p1.click('[data-ch="setups"]');
+    await p1.waitForFunction(() => document.getElementById("commHdrTitle")?.textContent === "setups");
+    await p1.click('[data-ch="general"]');
+    await p1.waitForFunction(() => document.getElementById("commHdrTitle")?.textContent === "general");
+    const afterSwitchSameNode = await p1.evaluate(() => document.getElementById("mi") === window.__origMi);
+    assert(afterSwitchSameNode, "Channel switching recreated #app / composer!");
+    assert(sessionsReqCount === 1, `Expected 1 cached /api/sessions call, got ${sessionsReqCount}`);
+
+    // Mobile & Desktop overflow checks
+    for (const vp of [{ width: 390, height: 844 }, { width: 1366, height: 768 }]) {
+      await p1.setViewportSize(vp);
+      const ov = await p1.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+      assert(!ov, `Community horizontal overflow at ${vp.width}x${vp.height}`);
+    }
+    assert(p1Errors.length === 0, `Console/page errors in Community E2E: ${p1Errors.join("; ")}`);
 
     // Refresh p2 and confirm persistence
     await p2.reload({ waitUntil: "domcontentloaded" });
