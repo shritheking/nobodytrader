@@ -203,6 +203,27 @@ for (const logLine of emailLogs) {
   assert(!logLine.includes("@") && !logLine.includes("re_test_secret_key") && !logLine.includes("token=") && !logLine.includes("password123"), `Sensitive data leaked in log: ${logLine}`);
 }
 
+// Template mode: RESEND_RESET_TEMPLATE_ID uses Resend template API without text/html
+process.env.RESEND_API_KEY = "re_test_secret_key";
+process.env.EMAIL_FROM = "onboarding@resend.dev";
+process.env.RESEND_TEST_TO = "mrnobodytrader40@gmail.com";
+process.env.RESEND_RESET_TEMPLATE_ID = "tpl_test_reset_123";
+resendMode = "ok";
+const sentBeforeTpl = sent.length;
+const tplRes = await fetch(`${base}/api/auth/forgot-password`, {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ email: "mrnobodytrader40@gmail.com" }),
+});
+const tplBody = await tplRes.json();
+assert(tplRes.status === 200 && tplBody.delivery === "email" && sent.length === sentBeforeTpl + 1, "Template reset email should send");
+const tplPayload = sent[sent.length - 1].body;
+assert(tplPayload.template?.id === "tpl_test_reset_123", "Template ID mismatch");
+assert(String(tplPayload.template?.variables?.RESET_URL || "").includes("https://nobodytrader.example/#reset-password?email=mrnobodytrader40%40gmail.com&token="), "RESET_URL variable missing or malformed");
+assert(tplPayload.text === undefined && tplPayload.html === undefined, "Template payload must not include text or html");
+assert(!JSON.stringify(tplBody).includes("token"), "Reset token must never leak in API response");
+delete process.env.RESEND_RESET_TEMPLATE_ID;
+
 delete process.env.RESEND_API_KEY;
 const pending = await fetch(`${base}/api/auth/forgot-password`, {
   method: "POST",

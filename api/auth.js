@@ -129,11 +129,21 @@ function logEmailDelivery(action, outcome, status = 0) {
   } catch { /* ignore */ }
 }
 
-async function sendResendEmail(email, subject, text) {
+async function sendResendEmail(email, subject, content) {
   if (!emailConfigured()) return { ok: false, status: 0, reason: "not_configured" };
   if (!isAllowedTestRecipient(email)) return { ok: false, status: 403, reason: "restricted" };
   const ctrl = new AbortController();
   const tid = setTimeout(() => ctrl.abort(), 8000);
+  const payload = {
+    from: process.env.EMAIL_FROM.trim(),
+    to: [email],
+    subject,
+  };
+  if (content && typeof content === "object" && content.template) {
+    payload.template = content.template;
+  } else {
+    payload.text = String(content || "");
+  }
   try {
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -141,12 +151,7 @@ async function sendResendEmail(email, subject, text) {
         Authorization: `Bearer ${process.env.RESEND_API_KEY.trim()}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        from: process.env.EMAIL_FROM.trim(),
-        to: [email],
-        subject,
-        text,
-      }),
+      body: JSON.stringify(payload),
       signal: ctrl.signal,
     });
     return { ok: Boolean(response?.ok), status: Number(response?.status || 0), reason: response?.ok ? "" : "rejected" };
@@ -160,6 +165,15 @@ async function sendResendEmail(email, subject, text) {
 async function sendResetEmail(email, token) {
   const base = process.env.APP_BASE_URL.trim().replace(/\/$/, "");
   const link = `${base}/#reset-password?email=${encodeURIComponent(email)}&token=${encodeURIComponent(token)}`;
+  const templateId = String(process.env.RESEND_RESET_TEMPLATE_ID || "").trim();
+  if (templateId) {
+    return sendResendEmail(email, "Reset your NobodyTrader password", {
+      template: {
+        id: templateId,
+        variables: { RESET_URL: link },
+      },
+    });
+  }
   return sendResendEmail(
     email,
     "Reset your NobodyTrader password",
