@@ -309,7 +309,26 @@ async function rateLimit(req, action, email) {
   return count <= limit && ipCount <= ipLimit;
 }
 
-async function issueSession(res, user, status = 200, redirectTo = "") {
+function isHttpsRequest(req) {
+  const proto = String(req?.headers?.["x-forwarded-proto"] || "").toLowerCase();
+  if (proto) return proto.includes("https");
+  const origin = String(req?.headers?.origin || "").toLowerCase();
+  return origin.startsWith("https://");
+}
+
+function requestOrigin(req) {
+  const host = String(req?.headers?.["x-forwarded-host"] || req?.headers?.host || "").trim().toLowerCase();
+  if (!host) return "";
+  return `${isHttpsRequest(req) ? "https" : "http"}://${host}`;
+}
+
+function logGoogleAuth(stage, code, meta = {}) {
+  try {
+    console.warn("[auth:google-callback]", JSON.stringify({ stage, code, ...meta }));
+  } catch { /* ignore */ }
+}
+
+async function issueSession(res, user, status = 200, redirectTo = "", req = null) {
   const jti = randomUUID().replace(/-/g, "");
   const exp = Math.floor(Date.now() / 1000) + TTL;
   await kv(["SET", `nt:session:${jti}`,
@@ -319,7 +338,7 @@ async function issueSession(res, user, status = 200, redirectTo = "") {
     sub: user.id, email: user.email, role: user.role, jti,
     tv: user.tokenVersion, iat: Math.floor(Date.now() / 1000), exp,
   });
-  const secure = String(reqProto(res)).includes("https");
+  const secure = isHttpsRequest(req || res.req);
   appendSetCookie(
     res,
     `${COOKIE}=${encodeURIComponent(token)}; Max-Age=${TTL}; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`,
@@ -414,7 +433,7 @@ export default async function handler(req, res) {
       // NX guards the duplicate race between the check above and this write.
       const created = await kv(["SET", `nt:user:${email}`, JSON.stringify(user), "NX"]);
       if (!created) return fail(res, 409, "email_exists", "An account with this email already exists. Please sign in.");
-      return issueSession(res, user, 201);
+      return issueSession(res, user, 201, "", req);
     }
 
     if (req.method === "POST" && action === "login") {
@@ -433,7 +452,7 @@ export default async function handler(req, res) {
       user.role = roleForEmail(email);
       if (passwordNeedsRehash(user.passwordHash)) user.passwordHash = hashPassword(String(body.password || ""));
       await kv(["SET", `nt:user:${email}`, JSON.stringify(user)]);
-      return issueSession(res, user);
+      return issueSession(res, user, 200, "", req);
     }
 
     if (req.method === "GET" && action === "me") {
@@ -465,7 +484,7 @@ export default async function handler(req, res) {
       user.passwordHash = hashPassword(next);
       user.tokenVersion += 1; // invalidates every previously issued token
       await kv(["SET", `nt:user:${user.email}`, JSON.stringify(user)]);
-      return issueSession(res, user);
+      return issueSession(res, user, 200, "", req);
     }
 
     if (req.method === "POST" && action === "forgot-password") {
@@ -514,7 +533,7 @@ export default async function handler(req, res) {
       user.passwordHash = hashPassword(next);
       user.tokenVersion = Number(user.tokenVersion || 1) + 1;
       await kv(["SET", `nt:user:${email}`, JSON.stringify(user)]);
-      return issueSession(res, user);
+      return issueSession(res, user, 200, "", req);
     }
 
     if (req.method === "POST" && action === "resend-verification") {
@@ -586,6 +605,19 @@ export default async function handler(req, res) {
       if (!googleAuthConfigured()) {
         return fail(res, 503, "google_auth_not_configured", "Google Sign-In is not configured on the server yet.");
       }
+      const body = await readBody(req).catch(() => ({}));
+      const safeHash = String(body?.returnHash || "") === "#signup" ? "#signup" : "#signin";
+      let redirectOrigin = "";
+      try { redirectOrigin = new URL(googleAuthRedirectUri()).origin; } catch { redirectOrigin = ""; }
+      const currentOrigin = requestOrigin(req);
+      if (redirectOrigin && currentOrigin && currentOrigin !== redirectOrigin) {
+        logGoogleAuth("google-start", "canonical_redirect", { hostMismatch: true });
+        return res.status(200).json({
+          ok: true,
+          redirectOrigin,
+          canonicalUrl: `${redirectOrigin}/${safeHash}?gstart=1`,
+        });
+      }
       if (!(await rateLimit(req, "google-start", "ip"))) {
         return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
       }
@@ -609,7 +641,7 @@ export default async function handler(req, res) {
         300,
       ]);
       const txToken = sign({ state, exp });
-      const secure = String(req.headers?.["x-forwarded-proto"] || "").includes("https");
+      const secure = isHttpsRequest(req);
       appendSetCookie(
         res,
         `${GAUTH_TX_COOKIE}=${encodeURIComponent(txToken)}; Max-Age=300; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`,
@@ -632,32 +664,42 @@ export default async function handler(req, res) {
       const jsonMode = String(req.query?.format || "").toLowerCase() === "json";
       const failCb = (status, code, msg) => {
         if (jsonMode) return fail(res, status, code, msg);
-        res.setHeader("Location", `/#signin?gerr=${encodeURIComponent(msg)}`);
+        res.setHeader("Location", `/#signin?gerr=${encodeURIComponent(msg)}&gcode=${encodeURIComponent(code)}`);
         return res.status(302).end();
       };
       if (!googleAuthConfigured()) {
+        logGoogleAuth("config", "google_auth_not_configured");
         return failCb(503, "google_auth_not_configured", "Google Sign-In is not configured.");
       }
       if (req.query?.error) {
+        logGoogleAuth("oauth_prompt", "oauth_denied");
         return failCb(400, "oauth_denied", "Google sign-in was cancelled or denied.");
       }
       const state = String(req.query?.state || "").trim();
       const code = String(req.query?.code || "").trim();
-      const txPayload = parseToken(cookieFromRequest(req, GAUTH_TX_COOKIE));
-      const secure = String(req.headers?.["x-forwarded-proto"] || "").includes("https");
+      const txRaw = cookieFromRequest(req, GAUTH_TX_COOKIE);
+      const txPayload = parseToken(txRaw);
+      const secure = isHttpsRequest(req);
       appendSetCookie(
         res,
         `${GAUTH_TX_COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`,
       );
-      if (!state || !txPayload?.state || txPayload.state !== state || !code || code.length > 2048) {
-        return failCb(400, "invalid_state", "Google sign-in session expired or is invalid. Please try again.");
+      if (!txRaw || !txPayload?.state) {
+        logGoogleAuth("state", "missing_tx_cookie", { hasState: Boolean(state), hasTxCookie: Boolean(txRaw) });
+        return failCb(400, "invalid_state", "Google sign-in session cookie was missing or expired. Please try again.");
+      }
+      if (!state || txPayload.state !== state || !code || code.length > 2048) {
+        logGoogleAuth("state", "state_mismatch", { hasState: Boolean(state), hasCode: Boolean(code) });
+        return failCb(400, "invalid_state", "Google sign-in state mismatch. Please try again.");
       }
       const stateRaw = await kv(["EVAL", CONSUME_LUA, "1", `nt:auth:gstate:${state}`]);
       if (!stateRaw) {
+        logGoogleAuth("state", "kv_state_missing");
         return failCb(400, "invalid_state", "Google sign-in session expired or was already used.");
       }
       const stateData = JSON.parse(stateRaw);
       if (!stateData?.exp || stateData.exp <= Math.floor(Date.now() / 1000)) {
+        logGoogleAuth("state", "kv_state_expired");
         return failCb(400, "invalid_state", "Google sign-in session expired. Please try again.");
       }
 
@@ -680,8 +722,12 @@ export default async function handler(req, res) {
         });
         tokenJson = await tr.json().catch(() => ({}));
         if (!tr.ok || !tokenJson?.id_token) {
+          logGoogleAuth("token_exchange", "oauth_exchange_failed", { httpStatus: tr.status, hasIdToken: Boolean(tokenJson?.id_token) });
           return failCb(502, "oauth_exchange_failed", "Could not verify Google sign-in response.");
         }
+      } catch (err) {
+        logGoogleAuth("token_exchange", "oauth_exchange_error", { aborted: err?.name === "AbortError" });
+        return failCb(502, "oauth_exchange_failed", "Could not reach Google token service.");
       } finally {
         clearTimeout(tid);
       }
@@ -689,20 +735,32 @@ export default async function handler(req, res) {
       let gUser;
       try {
         gUser = await verifyGoogleIdToken(tokenJson.id_token, stateData.nonce);
-      } catch {
+      } catch (err) {
+        logGoogleAuth("id_token", "invalid_id_token", { reason: String(err?.message || "unknown").slice(0, 64) });
         return failCb(401, "invalid_id_token", "Could not verify your Google identity token.");
       }
 
       const linkedEmail = await kv(["GET", `nt:auth:google:${gUser.sub}`]);
       if (linkedEmail) {
         const existingRaw = await kv(["GET", `nt:user:${linkedEmail}`]);
-        if (!existingRaw) return failCb(404, "account_missing", "Linked account not found.");
+        if (!existingRaw) {
+          logGoogleAuth("user_lookup", "account_missing");
+          return failCb(404, "account_missing", "Linked account not found.");
+        }
         const user = JSON.parse(existingRaw);
-        if (user.status === "suspended") return failCb(403, "suspended", "This account is suspended.");
+        if (user.status === "suspended") {
+          logGoogleAuth("user_lookup", "suspended");
+          return failCb(403, "suspended", "This account is suspended.");
+        }
         user.role = roleForEmail(user.email);
         user.emailVerified = true;
         await kv(["SET", `nt:user:${user.email}`, JSON.stringify(user)]);
-        return issueSession(res, user, 200, jsonMode ? "" : "/#profile");
+        try {
+          return await issueSession(res, user, 200, jsonMode ? "" : "/#profile", req);
+        } catch {
+          logGoogleAuth("session", "session_failed");
+          return failCb(502, "session_failed", "Could not create your login session.");
+        }
       }
 
       const existingByEmailRaw = await kv(["GET", `nt:user:${gUser.email}`]);
@@ -724,19 +782,30 @@ export default async function handler(req, res) {
         };
         const created = await kv(["SET", `nt:user:${gUser.email}`, JSON.stringify(newUser), "NX"]);
         if (!created) {
+          logGoogleAuth("account_create", "link_required");
           return failCb(409, "link_required", "An account with this email already exists. Sign in to link Google.");
         }
         const subClaimed = await kv(["SET", `nt:auth:google:${gUser.sub}`, gUser.email, "NX"]);
         if (!subClaimed) {
           await kv(["DEL", `nt:user:${gUser.email}`]);
+          logGoogleAuth("account_create", "google_already_linked");
           return failCb(409, "google_already_linked", "This Google account is already linked.");
         }
-        return issueSession(res, newUser, 201, jsonMode ? "" : "/#profile");
+        try {
+          return await issueSession(res, newUser, 201, jsonMode ? "" : "/#profile", req);
+        } catch {
+          logGoogleAuth("session", "session_failed");
+          return failCb(502, "session_failed", "Could not create your login session.");
+        }
       }
 
       const existingUser = JSON.parse(existingByEmailRaw);
-      if (existingUser.status === "suspended") return failCb(403, "suspended", "This account is suspended.");
+      if (existingUser.status === "suspended") {
+        logGoogleAuth("user_lookup", "suspended");
+        return failCb(403, "suspended", "This account is suspended.");
+      }
       if (existingUser.googleSub && existingUser.googleSub !== gUser.sub) {
+        logGoogleAuth("account_link", "google_mismatch");
         return failCb(409, "google_mismatch", "This email is already linked to a different Google account.");
       }
 
@@ -753,9 +822,15 @@ export default async function handler(req, res) {
           await kv(["SET", `nt:user:${gUser.email}`, JSON.stringify(fresh)]);
         });
         const updated = JSON.parse(await kv(["GET", `nt:user:${gUser.email}`]));
-        return issueSession(res, updated, 200, jsonMode ? "" : "/#profile");
+        try {
+          return await issueSession(res, updated, 200, jsonMode ? "" : "/#profile", req);
+        } catch {
+          logGoogleAuth("session", "session_failed");
+          return failCb(502, "session_failed", "Could not create your login session.");
+        }
       }
 
+      logGoogleAuth("account_link", "link_required");
       const linkToken = randomBytes(24).toString("base64url");
       await kv([
         "SET",
@@ -819,7 +894,7 @@ export default async function handler(req, res) {
         await kv(["SET", `nt:user:${fresh.email}`, JSON.stringify(fresh)]);
         return fresh;
       });
-      return issueSession(res, linkedUser, 200);
+      return issueSession(res, linkedUser, 200, "", req);
     }
 
     return fail(res, 405, "method_not_allowed", "Method/action not supported.");

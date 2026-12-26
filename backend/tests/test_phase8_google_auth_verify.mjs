@@ -131,6 +131,39 @@ function cookieHeader(cookies) {
   return cookies.join("; ");
 }
 
+// 0. Canonical OAuth hostname enforcement (deployment URL -> canonical Preview URL)
+{
+  const prevRedir = process.env.GOOGLE_AUTH_REDIRECT_URI;
+  process.env.GOOGLE_AUTH_REDIRECT_URI = "https://nobodytrader-git-security-cleanup-audit-next-gen19.vercel.app/api/auth/google-callback";
+  const gsMismatch = await callAuth({
+    method: "POST",
+    query: { action: "google-start" },
+    headers: {
+      host: "nobodytrader-9qtv8o36b-next-gen19.vercel.app",
+      "x-forwarded-host": "nobodytrader-9qtv8o36b-next-gen19.vercel.app",
+      "x-forwarded-proto": "https",
+      origin: "https://nobodytrader-9qtv8o36b-next-gen19.vercel.app",
+    },
+    body: { returnHash: "#signup" },
+  });
+  assert(gsMismatch.status === 200 && gsMismatch.body.canonicalUrl === "https://nobodytrader-git-security-cleanup-audit-next-gen19.vercel.app/#signup?gstart=1", "Must redirect to canonical OAuth origin before setting state/cookie");
+  assert(gsMismatch.cookies.length === 0, "Must not set nt_gauth_tx on non-canonical host");
+
+  const gsCanon = await callAuth({
+    method: "POST",
+    query: { action: "google-start" },
+    headers: {
+      host: "nobodytrader-git-security-cleanup-audit-next-gen19.vercel.app",
+      "x-forwarded-host": "nobodytrader-git-security-cleanup-audit-next-gen19.vercel.app",
+      "x-forwarded-proto": "https",
+      origin: "https://nobodytrader-git-security-cleanup-audit-next-gen19.vercel.app",
+    },
+    body: { returnHash: "#signin" },
+  });
+  assert(gsCanon.status === 200 && gsCanon.body.authUrl && gsCanon.cookies.some((c) => c.startsWith("nt_gauth_tx=")), "Canonical host must issue authUrl and nt_gauth_tx");
+  process.env.GOOGLE_AUTH_REDIRECT_URI = prevRedir;
+}
+
 // 1. New Google account registration (PKCE + state + ID token verification)
 const gs = await callAuth({ method: "POST", query: { action: "google-start" }, headers: { host: "127.0.0.1", origin: "http://127.0.0.1" } });
 assert(gs.status === 200 && gs.body.ok, `google-start failed: ${gs.status}`);
@@ -153,6 +186,26 @@ assert(gSession, "Expected nt_session cookie after Google signup");
 // Reusing state must fail
 const cbReuse = await callAuth({ method: "GET", query: { action: "google-callback", format: "json", state: st1, code: "auth-code-1" }, headers: { host: "127.0.0.1", cookie: tx1 } });
 assert(cbReuse.status === 400 && cbReuse.body.error === "invalid_state", "Reused state must be rejected");
+
+// Missing transaction cookie must fail cleanly
+const cbNoTx = await callAuth({ method: "GET", query: { action: "google-callback", format: "json", state: st1, code: "auth-code-1" }, headers: { host: "127.0.0.1" } });
+assert(cbNoTx.status === 400 && cbNoTx.body.error === "invalid_state" && cbNoTx.body.message.includes("cookie"), "Missing tx cookie must be rejected");
+
+// State mismatch must fail cleanly
+const gsMis = await callAuth({ method: "POST", query: { action: "google-start" }, headers: { host: "127.0.0.1", origin: "http://127.0.0.1" } });
+const txMis = gsMis.cookies.find((c) => c.startsWith("nt_gauth_tx="));
+const cbMis = await callAuth({ method: "GET", query: { action: "google-callback", format: "json", state: "wrong-state", code: "c" }, headers: { host: "127.0.0.1", cookie: txMis } });
+assert(cbMis.status === 400 && cbMis.body.error === "invalid_state" && cbMis.body.message.includes("mismatch"), "State mismatch must be rejected");
+
+// Expired Redis state must fail cleanly
+const gsExp = await callAuth({ method: "POST", query: { action: "google-start" }, headers: { host: "127.0.0.1", origin: "http://127.0.0.1" } });
+const stExp = new URL(gsExp.body.authUrl).searchParams.get("state");
+const txExp = gsExp.cookies.find((c) => c.startsWith("nt_gauth_tx="));
+const savedSt = JSON.parse(store.get(`nt:auth:gstate:${stExp}`));
+savedSt.exp = Math.floor(Date.now() / 1000) - 5;
+store.set(`nt:auth:gstate:${stExp}`, JSON.stringify(savedSt));
+const cbExp = await callAuth({ method: "GET", query: { action: "google-callback", format: "json", state: stExp, code: "c" }, headers: { host: "127.0.0.1", cookie: txExp } });
+assert(cbExp.status === 400 && cbExp.body.error === "invalid_state" && cbExp.body.message.includes("expired"), "Expired state must be rejected");
 
 // 2. Existing Google account login
 const gs2 = await callAuth({ method: "POST", query: { action: "google-start" }, headers: { host: "127.0.0.1", origin: "http://127.0.0.1" } });
@@ -308,7 +361,27 @@ try {
   releaseGs();
   await page.waitForFunction(() => document.querySelector("#aerr")?.textContent?.includes("Google Sign-In unavailable"));
 
-  console.log("PHASE 8 GOOGLE AUTH & RESEND VERIFICATION TESTS PASSED (14/14 scenarios)");
+  // Test prominent Google OAuth error banner and account-linking banner
+  await page.goto(`${baseUrl}/#signin?gerr=${encodeURIComponent("Google sign-in state mismatch.")}`, { waitUntil: "domcontentloaded" });
+  assert((await page.locator("#gAuthAlert").textContent()).includes("Google sign-in state mismatch."), "Prominent Google error banner must render");
+
+  await page.goto(`${baseUrl}/#signin?glink=tok123&email=${encodeURIComponent("pwuser@example.com")}`, { waitUntil: "domcontentloaded" });
+  assert((await page.locator("#gAuthLinkBanner").textContent()).includes("pwuser@example.com"), "Prominent Google account-linking banner must render");
+
+  // Test session cookie hydration on #profile via /api/auth/me
+  process.env.AUTH_RATE_LIMIT = "20";
+  await page.unroute("**/api/auth/google-start").catch(() => {});
+  const gsHyd = await callAuth({ method: "POST", query: { action: "google-start" }, headers: { host: "127.0.0.1", origin: "http://127.0.0.1" } });
+  const uHyd = new URL(gsHyd.body.authUrl);
+  nextIdToken = signJwt({ iss: "https://accounts.google.com", aud: "gauth-client-id", exp: Math.floor(Date.now() / 1000) + 300, nonce: uHyd.searchParams.get("nonce"), sub: "gsub-new-1", email: "newg@example.com", email_verified: true, name: "New Google" });
+  const cbHyd = await callAuth({ method: "GET", query: { action: "google-callback", format: "json", state: uHyd.searchParams.get("state"), code: "c-hyd" }, headers: { host: "127.0.0.1", cookie: cookieHeader(gsHyd.cookies) } });
+  const sesCookieVal = cbHyd.cookies.find((c) => c.startsWith("nt_session=")).split("=")[1];
+  await ctx.addCookies([{ name: "nt_session", value: decodeURIComponent(sesCookieVal), url: baseUrl }]);
+  await page.goto("about:blank");
+  await page.goto(`${baseUrl}/#profile`, { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => document.body.textContent.includes("newg@example.com"));
+
+  console.log("PHASE 8 GOOGLE AUTH & RESEND VERIFICATION TESTS PASSED (20/20 scenarios)");
 } finally {
   if (browser) await browser.close();
   if (server) { server.closeAllConnections?.(); server.close(); }
