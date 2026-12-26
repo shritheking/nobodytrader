@@ -1,0 +1,965 @@
+// Real-time multi-user Community API backed by Upstash Redis.
+// Supports channels, role-based access, persistent messages, pagination,
+// replies, reactions, edits/deletions, mentions, search, member presence,
+// moderation (mute/ban/audit), unread/mention notifications, and polling sync.
+
+import {
+  bodyErrorResponse,
+  cors,
+  currentUser,
+  kv,
+  kvConfigured,
+  notConfigured,
+  randomUUID,
+  readBody,
+  requireTrustedOrigin,
+  withKvLock,
+} from "./_workspace.js";
+
+export const config = { api: { bodyParser: false } };
+
+export const CHANNELS = {
+  announcements: {
+    id: "announcements",
+    group: "info",
+    label: "announcements",
+    description: "Official mentor & admin announcements",
+    readRoles: ["member", "moderator", "mentor", "admin"],
+    writeRoles: ["mentor", "admin"],
+    restrictedTiers: null,
+  },
+  rules: {
+    id: "rules",
+    group: "info",
+    label: "rules",
+    description: "Community guidelines and risk rules",
+    readRoles: ["member", "moderator", "mentor", "admin"],
+    writeRoles: ["mentor", "admin"],
+    restrictedTiers: null,
+  },
+  general: {
+    id: "general",
+    group: "trading",
+    label: "general",
+    description: "General market discussion",
+    readRoles: ["member", "moderator", "mentor", "admin"],
+    writeRoles: ["member", "moderator", "mentor", "admin"],
+    restrictedTiers: null,
+  },
+  setups: {
+    id: "setups",
+    group: "trading",
+    label: "setups",
+    description: "Chart setups & liquidity analysis",
+    readRoles: ["member", "moderator", "mentor", "admin"],
+    writeRoles: ["member", "moderator", "mentor", "admin"],
+    restrictedTiers: null,
+  },
+  signals: {
+    id: "signals",
+    group: "trading",
+    label: "signals",
+    description: "Premium & mentor trade ideas (educational)",
+    readRoles: ["member", "moderator", "mentor", "admin"],
+    writeRoles: ["moderator", "mentor", "admin"],
+    restrictedTiers: ["Premium", "VIP"],
+  },
+  psychology: {
+    id: "psychology",
+    group: "trading",
+    label: "psychology",
+    description: "Trading discipline, mindset & journaling",
+    readRoles: ["member", "moderator", "mentor", "admin"],
+    writeRoles: ["member", "moderator", "mentor", "admin"],
+    restrictedTiers: null,
+  },
+};
+
+const ALLOWED_EMOJIS = new Set(["👍", "🔥", "🎯", "📈", "📉", "❤️", "👏", "💡"]);
+const PRESENCE_TTL_MS = 45_000;
+const EVENT_WINDOW = 300;
+const DEFAULT_MAX_CHANNEL_IDS = 1000;
+const MAX_MESSAGE_LEN = 2000;
+const MAX_SEARCH_LEN = 100;
+
+function maxChannelIds() {
+  const v = Number(process.env.COMM_MAX_CHANNEL_IDS || DEFAULT_MAX_CHANNEL_IDS);
+  return Number.isFinite(v) && v >= 1 ? Math.floor(v) : DEFAULT_MAX_CHANNEL_IDS;
+}
+
+const PUSH_AND_TRIM_LUA = `
+redis.call('SET', KEYS[2], ARGV[1])
+local len = redis.call('RPUSH', KEYS[1], ARGV[2])
+local maxLen = tonumber(ARGV[3])
+if len > maxLen then
+  local overflow = len - maxLen
+  local evicted = redis.call('LRANGE', KEYS[1], 0, overflow - 1)
+  redis.call('LTRIM', KEYS[1], overflow, -1)
+  return evicted
+end
+return {}
+`;
+
+const K_SEQ = "nt:comm:seq";
+const K_EVENTS = "nt:comm:events";
+const K_MEMBERS = "nt:comm:members";
+const K_MOD_ROLES = "nt:comm:mod_roles";
+const K_BANS = "nt:comm:bans";
+const K_MUTES = "nt:comm:mutes";
+const K_AUDIT = "nt:comm:audit";
+const K_PRESENCE = "nt:comm:presence";
+const K_SEEDED = "nt:comm:seeded";
+const kChIds = (ch) => `nt:comm:ch:${ch}:ids`;
+const kChLastSeq = (ch) => `nt:comm:ch:${ch}:last_seq`;
+const kMsg = (id) => `nt:comm:msg:${id}`;
+const kRead = (uid) => `nt:comm:read:${uid}`;
+const kMentions = (uid) => `nt:comm:mentions:${uid}`;
+
+function sanitizeText(raw, maxLen) {
+  return String(raw ?? "")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .trim()
+    .slice(0, maxLen);
+}
+
+function avatarColorFor(seed) {
+  const palette = ["#d97706", "#0284c7", "#059669", "#7c3aed", "#0d9488", "#e11d48", "#4f46e5", "#0ea5e9"];
+  let h = 0;
+  const s = String(seed || "trader");
+  for (let i = 0; i < s.length; i += 1) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return palette[h % palette.length];
+}
+
+function displayRoleLabel(role) {
+  if (role === "admin" || role === "mentor") return "Mentor";
+  if (role === "moderator") return "Mod";
+  return "Member";
+}
+
+async function resolveCommunityRole(user) {
+  if (!user) return "member";
+  if (user.role === "admin" || user.role === "mentor") return user.role;
+  const modOverride = await kv(["HGET", K_MOD_ROLES, user.id]).catch(() => null);
+  if (modOverride === "moderator") return "moderator";
+  return "member";
+}
+
+function isModOrHigher(role) {
+  return role === "moderator" || role === "mentor" || role === "admin";
+}
+
+function isMentorOrAdmin(role) {
+  return role === "mentor" || role === "admin";
+}
+
+function canReadChannel(channelId, role, tier) {
+  const ch = CHANNELS[channelId];
+  if (!ch) return false;
+  if (!ch.readRoles.includes(role)) return false;
+  if (ch.restrictedTiers && !isModOrHigher(role)) {
+    return ch.restrictedTiers.includes(String(tier || "Free"));
+  }
+  return true;
+}
+
+function canWriteChannel(channelId, role, tier) {
+  const ch = CHANNELS[channelId];
+  if (!ch) return false;
+  if (!canReadChannel(channelId, role, tier)) return false;
+  return ch.writeRoles.includes(role);
+}
+
+async function checkRateLimit(userId, action, maxCount, windowSec) {
+  const limit = Number(process.env[`COMM_RATE_${action.toUpperCase()}`] || maxCount);
+  const key = `nt:comm:rl:${action}:${userId}`;
+  const count = Number(await kv(["INCR", key]));
+  if (count === 1) await kv(["EXPIRE", key, windowSec]);
+  return count <= limit;
+}
+
+async function getBanRecord(userId) {
+  const raw = await kv(["HGET", K_BANS, userId]);
+  if (!raw) return null;
+  try {
+    const rec = JSON.parse(raw);
+    if (rec.expiresAt && Date.now() > Number(rec.expiresAt)) {
+      await kv(["HDEL", K_BANS, userId]);
+      return null;
+    }
+    return rec;
+  } catch {
+    return null;
+  }
+}
+
+async function getMuteRecord(userId) {
+  const raw = await kv(["HGET", K_MUTES, userId]);
+  if (!raw) return null;
+  try {
+    const rec = JSON.parse(raw);
+    if (rec.expiresAt && Date.now() > Number(rec.expiresAt)) {
+      await kv(["HDEL", K_MUTES, userId]);
+      return null;
+    }
+    return rec;
+  } catch {
+    return null;
+  }
+}
+
+async function hgetallMap(key) {
+  const raw = await kv(["HGETALL", key]);
+  const out = {};
+  if (Array.isArray(raw)) {
+    for (let i = 0; i < raw.length; i += 2) out[raw[i]] = raw[i + 1];
+  } else if (raw && typeof raw === "object") {
+    Object.assign(out, raw);
+  }
+  return out;
+}
+
+async function upsertMemberAndPresence(user, role, channelId) {
+  const now = Date.now();
+  const member = {
+    id: user.id,
+    name: String(user.name || "Trader"),
+    handle: String(user.handle || ""),
+    role,
+    roleLabel: displayRoleLabel(role),
+    tier: String(user.tier || "Free"),
+    avatarColor: avatarColorFor(user.id || user.name),
+    joinedAt: user.createdAt || new Date().toISOString(),
+  };
+  const presence = {
+    userId: user.id,
+    channel: CHANNELS[channelId] ? channelId : "general",
+    lastSeen: now,
+  };
+  await Promise.all([
+    kv(["HSET", K_MEMBERS, user.id, JSON.stringify(member)]),
+    kv(["HSET", K_PRESENCE, user.id, JSON.stringify(presence)]),
+  ]);
+  return member;
+}
+
+async function ensureCommunitySeeded() {
+  const seeded = await kv(["GET", K_SEEDED]);
+  if (seeded === "1") return;
+  await withKvLock("nt:comm:lock:seed", async () => {
+    if ((await kv(["GET", K_SEEDED])) === "1") return;
+    const starter = [
+      {
+        channel: "announcements",
+        text: "Welcome to the NobodyTrader Community. Read #rules before posting.",
+      },
+      {
+        channel: "rules",
+        text: "1. Be respectful. 2. No unauthorized signal selling or spam. 3. Educational discussion only — manage your own risk.",
+      },
+    ];
+    for (const item of starter) {
+      const seq = Number(await kv(["INCR", K_SEQ]));
+      const id = `cmsg-seed-${item.channel}`;
+      const msg = {
+        id,
+        channel: item.channel,
+        userId: "system-mentor",
+        authorName: "Mr Nobody",
+        authorHandle: "@mrnobody",
+        authorRole: "mentor",
+        authorRoleLabel: "Mentor",
+        authorTier: "VIP",
+        avatarColor: "#d97706",
+        text: item.text,
+        replyTo: null,
+        mentions: [],
+        reactions: {},
+        editedAt: null,
+        deletedAt: null,
+        deletedBy: null,
+        createdAt: new Date().toISOString(),
+        seq,
+      };
+      await Promise.all([
+        kv(["SET", kMsg(id), JSON.stringify(msg)]),
+        kv(["RPUSH", kChIds(item.channel), id]),
+        kv(["SET", kChLastSeq(item.channel), String(seq)]),
+      ]);
+    }
+    await kv(["SET", K_SEEDED, "1"]);
+  });
+}
+
+async function appendEvent(ev) {
+  const raw = JSON.stringify(ev);
+  await kv(["LPUSH", K_EVENTS, raw]);
+  await kv(["LTRIM", K_EVENTS, 0, EVENT_WINDOW - 1]);
+}
+
+function publicMessage(msg) {
+  if (!msg) return null;
+  const reactionsSummary = {};
+  for (const [emoji, users] of Object.entries(msg.reactions || {})) {
+    if (Array.isArray(users) && users.length) {
+      reactionsSummary[emoji] = users;
+    }
+  }
+  return {
+    id: msg.id,
+    channel: msg.channel,
+    userId: msg.userId,
+    authorName: msg.authorName,
+    authorHandle: msg.authorHandle || "",
+    authorRole: msg.authorRole || "member",
+    authorRoleLabel: msg.authorRoleLabel || displayRoleLabel(msg.authorRole),
+    authorTier: msg.authorTier || "Free",
+    avatarColor: msg.avatarColor || avatarColorFor(msg.userId),
+    text: msg.deletedAt ? "[Message removed]" : msg.text,
+    replyTo: msg.replyTo || null,
+    mentions: Array.isArray(msg.mentions) ? msg.mentions : [],
+    reactions: reactionsSummary,
+    editedAt: msg.editedAt || null,
+    deletedAt: msg.deletedAt || null,
+    deletedBy: msg.deletedBy || null,
+    createdAt: msg.createdAt,
+    seq: Number(msg.seq || 0),
+  };
+}
+
+async function loadChannelMessages(channelId, limit = 50, beforeId = "") {
+  const safeLimit = Number.isFinite(Number(limit)) ? Math.max(1, Math.min(200, Math.floor(Number(limit)))) : 50;
+  let slice = [];
+  let hasMore = false;
+  if (!beforeId) {
+    const tailIds = await kv(["LRANGE", kChIds(channelId), -(safeLimit + 1), -1]);
+    const ids = Array.isArray(tailIds) ? tailIds : [];
+    hasMore = ids.length > safeLimit;
+    slice = hasMore ? ids.slice(ids.length - safeLimit) : ids;
+  } else {
+    const allIds = await kv(["LRANGE", kChIds(channelId), 0, -1]);
+    const ids = Array.isArray(allIds) ? allIds : [];
+    const idx = ids.indexOf(beforeId);
+    const endIdx = idx >= 0 ? idx : ids.length;
+    const startIdx = Math.max(0, endIdx - safeLimit);
+    slice = ids.slice(startIdx, endIdx);
+    hasMore = startIdx > 0;
+  }
+  if (!slice.length) return { messages: [], hasMore: false };
+  const raws = await Promise.all(slice.map((id) => kv(["GET", kMsg(id)])));
+  const messages = [];
+  for (const raw of raws) {
+    if (!raw) continue;
+    try { messages.push(publicMessage(JSON.parse(raw))); } catch { /* ignore */ }
+  }
+  return { messages, hasMore };
+}
+
+async function extractMentions(text, membersMap) {
+  const matches = [...String(text || "").matchAll(/@([a-zA-Z0-9_.-]{2,32})/g)].map((m) => m[1].toLowerCase());
+  if (!matches.length) return [];
+  const targets = new Set();
+  for (const raw of Object.values(membersMap)) {
+    try {
+      const m = JSON.parse(raw);
+      const handleClean = String(m.handle || "").replace(/^@/, "").toLowerCase();
+      const firstWord = String(m.name || "").split(/\s+/)[0].toLowerCase();
+      if (matches.includes(handleClean) || matches.includes(firstWord)) {
+        targets.add(m.id);
+      }
+    } catch { /* ignore */ }
+  }
+  return [...targets];
+}
+
+async function buildDirectory(searchQ = "") {
+  const [membersMap, presenceMap, bansMap, mutesMap] = await Promise.all([
+    hgetallMap(K_MEMBERS),
+    hgetallMap(K_PRESENCE),
+    hgetallMap(K_BANS),
+    hgetallMap(K_MUTES),
+  ]);
+  const now = Date.now();
+  const q = String(searchQ || "").trim().toLowerCase();
+  const list = [];
+  for (const raw of Object.values(membersMap)) {
+    try {
+      const m = JSON.parse(raw);
+      let pres = null;
+      if (presenceMap[m.id]) {
+        try { pres = JSON.parse(presenceMap[m.id]); } catch { pres = null; }
+      }
+      const online = Boolean(pres && now - Number(pres.lastSeen || 0) <= PRESENCE_TTL_MS);
+      const banned = Boolean(bansMap[m.id]);
+      const muted = Boolean(mutesMap[m.id]);
+      if (q) {
+        const hay = `${m.name} ${m.handle} ${m.roleLabel}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      list.push({
+        id: m.id,
+        name: m.name,
+        handle: m.handle || "",
+        role: m.role || "member",
+        roleLabel: m.roleLabel || displayRoleLabel(m.role),
+        tier: m.tier || "Free",
+        avatarColor: m.avatarColor || avatarColorFor(m.id),
+        online,
+        channel: online ? (pres?.channel || "general") : null,
+        lastSeen: pres?.lastSeen || null,
+        muted,
+        banned,
+      });
+    } catch { /* ignore */ }
+  }
+  list.sort((a, b) => {
+    if (a.online !== b.online) return a.online ? -1 : 1;
+    const rank = { admin: 0, mentor: 0, moderator: 1, member: 2 };
+    const ra = rank[a.role] ?? 2;
+    const rb = rank[b.role] ?? 2;
+    if (ra !== rb) return ra - rb;
+    return a.name.localeCompare(b.name);
+  });
+  return list;
+}
+
+async function computeUnread(userId, role, tier) {
+  const readMap = await hgetallMap(kRead(userId));
+  const unread = {};
+  let hasNewAnnouncement = false;
+  const checks = Object.keys(CHANNELS).filter((id) => canReadChannel(id, role, tier));
+  const lastSeqs = await Promise.all(checks.map((id) => kv(["GET", kChLastSeq(id)])));
+  checks.forEach((id, idx) => {
+    const chSeq = Number(lastSeqs[idx] || 0);
+    const seenSeq = Number(readMap[id] || 0);
+    const hasUnread = chSeq > seenSeq;
+    unread[id] = hasUnread ? 1 : 0;
+    if (id === "announcements" && hasUnread) hasNewAnnouncement = true;
+  });
+  const mentionsRaw = await kv(["LRANGE", kMentions(userId), 0, 49]);
+  const mentions = (Array.isArray(mentionsRaw) ? mentionsRaw : []).map((r) => {
+    try { return JSON.parse(r); } catch { return null; }
+  }).filter(Boolean);
+  const unreadMentions = mentions.filter((m) => !m.read).length;
+  return { unread, hasNewAnnouncement, unreadMentions, mentions: mentions.slice(0, 20) };
+}
+
+async function writeAuditLog(entry) {
+  const record = { id: `audit-${randomUUID().slice(0, 8)}`, ...entry, createdAt: new Date().toISOString() };
+  await kv(["LPUSH", K_AUDIT, JSON.stringify(record)]);
+  await kv(["LTRIM", K_AUDIT, 0, 499]);
+  return record;
+}
+
+function visibleChannelsFor(role, tier) {
+  return Object.values(CHANNELS).map((ch) => ({
+    id: ch.id,
+    group: ch.group,
+    label: ch.label,
+    description: ch.description,
+    locked: Boolean(ch.restrictedTiers),
+    canRead: canReadChannel(ch.id, role, tier),
+    canWrite: canWriteChannel(ch.id, role, tier),
+  }));
+}
+
+export default async function handler(req, res) {
+  cors(res, req);
+  if (req.method === "OPTIONS") return res.status(204).end();
+  if (!kvConfigured()) return notConfigured(res);
+  if (!requireTrustedOrigin(req, res)) return;
+
+  const user = await currentUser(req);
+  if (!user) {
+    return res.status(401).json({ ok: false, error: "unauthorized", message: "Sign in to access Community." });
+  }
+
+  const ban = await getBanRecord(user.id);
+  if (ban) {
+    return res.status(403).json({
+      ok: false,
+      error: "community_banned",
+      message: ban.reason ? `Community access suspended: ${ban.reason}` : "Community access is suspended.",
+    });
+  }
+
+  await ensureCommunitySeeded();
+
+  const url = new URL(req.url || "/", "http://localhost");
+  const action = String(url.searchParams.get("action") || "state").trim();
+  const role = await resolveCommunityRole(user);
+  const mute = await getMuteRecord(user.id);
+
+  if (req.method === "GET") {
+    const channelId = String(url.searchParams.get("channel") || "general").trim();
+    if (action === "channels") {
+      return res.status(200).json({
+        ok: true,
+        channels: visibleChannelsFor(role, user.tier),
+        me: { id: user.id, name: user.name, handle: user.handle, role, roleLabel: displayRoleLabel(role), tier: user.tier || "Free", muted: Boolean(mute) },
+      });
+    }
+
+    if (action === "members") {
+      const q = sanitizeText(url.searchParams.get("q") || "", MAX_SEARCH_LEN);
+      const members = await buildDirectory(q);
+      return res.status(200).json({ ok: true, members });
+    }
+
+    if (action === "search") {
+      if (!(await checkRateLimit(user.id, "search", 20, 30))) {
+        return res.status(429).json({ ok: false, error: "rate_limited", message: "Too many search requests. Please slow down." });
+      }
+      const q = sanitizeText(url.searchParams.get("q") || "", MAX_SEARCH_LEN).toLowerCase();
+      if (q.length < 2) {
+        return res.status(400).json({ ok: false, error: "invalid_query", message: "Search query must be at least 2 characters." });
+      }
+      const targetChannel = String(url.searchParams.get("channel") || "").trim();
+      const channelsToSearch = targetChannel
+        ? (canReadChannel(targetChannel, role, user.tier) ? [targetChannel] : [])
+        : Object.keys(CHANNELS).filter((id) => canReadChannel(id, role, user.tier));
+      if (targetChannel && !channelsToSearch.length) {
+        return res.status(403).json({ ok: false, error: "forbidden", message: "No access to this channel." });
+      }
+      const results = [];
+      for (const chId of channelsToSearch) {
+        const { messages } = await loadChannelMessages(chId, 200);
+        for (const m of messages) {
+          if (m.deletedAt) continue;
+          if (`${m.text} ${m.authorName} ${m.authorHandle}`.toLowerCase().includes(q)) {
+            results.push(m);
+          }
+        }
+      }
+      results.sort((a, b) => b.seq - a.seq);
+      return res.status(200).json({ ok: true, results: results.slice(0, 50) });
+    }
+
+    if (action === "audit") {
+      if (!isModOrHigher(role)) {
+        return res.status(403).json({ ok: false, error: "forbidden", message: "Moderator permission required." });
+      }
+      const rawAudit = await kv(["LRANGE", K_AUDIT, 0, 99]);
+      const logs = (Array.isArray(rawAudit) ? rawAudit : []).map((r) => {
+        try { return JSON.parse(r); } catch { return null; }
+      }).filter(Boolean);
+      return res.status(200).json({ ok: true, logs });
+    }
+
+    if (action === "messages" || action === "state") {
+      if (!CHANNELS[channelId]) {
+        return res.status(404).json({ ok: false, error: "channel_not_found", message: "Channel does not exist." });
+      }
+      if (!canReadChannel(channelId, role, user.tier)) {
+        return res.status(403).json({ ok: false, error: "forbidden", message: "You do not have access to this channel." });
+      }
+      const rawLimit = Number(url.searchParams.get("limit"));
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(100, Math.floor(rawLimit))) : 50;
+      const beforeId = String(url.searchParams.get("before") || "").trim();
+
+      await upsertMemberAndPresence(user, role, channelId);
+      const seq = Number((await kv(["GET", K_SEQ])) || 0);
+      await kv(["HSET", kRead(user.id), channelId, String(seq)]);
+
+      const [{ messages, hasMore }, members, notif] = await Promise.all([
+        loadChannelMessages(channelId, limit, beforeId),
+        action === "state" ? buildDirectory("") : Promise.resolve(undefined),
+        computeUnread(user.id, role, user.tier),
+      ]);
+
+      return res.status(200).json({
+        ok: true,
+        channel: channelId,
+        seq,
+        messages,
+        hasMore,
+        ...(action === "state" ? {
+          channels: visibleChannelsFor(role, user.tier),
+          members,
+          me: { id: user.id, name: user.name, handle: user.handle, role, roleLabel: displayRoleLabel(role), tier: user.tier || "Free", muted: Boolean(mute) },
+        } : {}),
+        ...notif,
+      });
+    }
+
+    if (action === "poll") {
+      if (!CHANNELS[channelId] || !canReadChannel(channelId, role, user.tier)) {
+        return res.status(403).json({ ok: false, error: "forbidden", message: "No access to this channel." });
+      }
+      const rawSince = Number(url.searchParams.get("sinceSeq"));
+      const sinceSeq = Number.isFinite(rawSince) ? Math.max(0, Math.floor(rawSince)) : 0;
+      await upsertMemberAndPresence(user, role, channelId);
+      const currentSeq = Number((await kv(["GET", K_SEQ])) || 0);
+      if (currentSeq > sinceSeq) {
+        await kv(["HSET", kRead(user.id), channelId, String(currentSeq)]);
+      }
+
+      const rawEvents = await kv(["LRANGE", K_EVENTS, 0, EVENT_WINDOW - 1]);
+      const parsed = (Array.isArray(rawEvents) ? rawEvents : []).map((r) => {
+        try { return JSON.parse(r); } catch { return null; }
+      }).filter(Boolean);
+
+      const oldestSeq = parsed.length ? Number(parsed[parsed.length - 1].seq || 0) : currentSeq;
+      const resyncRequired = sinceSeq > 0 && currentSeq > sinceSeq && parsed.length >= EVENT_WINDOW && sinceSeq < (oldestSeq - 1);
+
+      const events = parsed
+        .filter((ev) => Number(ev.seq || 0) > sinceSeq && canReadChannel(ev.channel, role, user.tier))
+        .reverse();
+
+      const [members, notif] = await Promise.all([
+        buildDirectory(""),
+        computeUnread(user.id, role, user.tier),
+      ]);
+
+      return res.status(200).json({
+        ok: true,
+        seq: currentSeq,
+        resyncRequired,
+        events,
+        channels: visibleChannelsFor(role, user.tier),
+        me: { id: user.id, name: user.name, handle: user.handle, role, roleLabel: displayRoleLabel(role), tier: user.tier || "Free", muted: Boolean(mute) },
+        members,
+        ...notif,
+      });
+    }
+
+    return res.status(400).json({ ok: false, error: "unknown_action", message: "Unsupported GET action." });
+  }
+
+  let body;
+  try {
+    body = await readBody(req);
+  } catch (err) {
+    if (bodyErrorResponse(res, err)) return;
+    throw err;
+  }
+
+  if (req.method === "POST") {
+    if (action === "mark-read") {
+      const channelId = String(body.channel || "").trim();
+      if (!CHANNELS[channelId] || !canReadChannel(channelId, role, user.tier)) {
+        return res.status(403).json({ ok: false, error: "forbidden", message: "No access to this channel." });
+      }
+      const seq = Number((await kv(["GET", K_SEQ])) || 0);
+      await kv(["HSET", kRead(user.id), channelId, String(seq)]);
+      if (body.clearMentions) {
+        await withKvLock(`nt:comm:lock:mentions:${user.id}`, async () => {
+          const rawM = await kv(["LRANGE", kMentions(user.id), 0, 49]);
+          if (Array.isArray(rawM) && rawM.length) {
+            await kv(["DEL", kMentions(user.id)]);
+            for (const item of rawM.reverse()) {
+              try {
+                const parsed = JSON.parse(item);
+                parsed.read = true;
+                await kv(["LPUSH", kMentions(user.id), JSON.stringify(parsed)]);
+              } catch { /* ignore */ }
+            }
+          }
+        });
+      }
+      const notif = await computeUnread(user.id, role, user.tier);
+      return res.status(200).json({ ok: true, seq, ...notif });
+    }
+
+    if (action === "send") {
+      if (mute) {
+        return res.status(403).json({ ok: false, error: "user_muted", message: mute.reason ? `You are muted: ${mute.reason}` : "You are muted in Community." });
+      }
+      const channelId = String(body.channel || "general").trim();
+      if (!CHANNELS[channelId]) {
+        return res.status(404).json({ ok: false, error: "channel_not_found", message: "Channel does not exist." });
+      }
+      if (!canWriteChannel(channelId, role, user.tier)) {
+        return res.status(403).json({ ok: false, error: "forbidden", message: `You do not have permission to post in #${channelId}.` });
+      }
+      if (!(await checkRateLimit(user.id, "send", 15, 30))) {
+        return res.status(429).json({ ok: false, error: "rate_limited", message: "You are sending messages too quickly. Please wait a moment." });
+      }
+      const text = sanitizeText(body.text, MAX_MESSAGE_LEN);
+      if (!text) {
+        return res.status(400).json({ ok: false, error: "empty_message", message: "Message text cannot be empty." });
+      }
+
+      const clientMsgId = sanitizeText(body.clientMsgId || "", 64);
+      if (clientMsgId) {
+        const dedupKey = `nt:comm:dedup:${user.id}:${clientMsgId}`;
+        const existingId = await kv(["GET", dedupKey]);
+        if (existingId) {
+          const existingRaw = await kv(["GET", kMsg(existingId)]);
+          if (existingRaw) {
+            return res.status(200).json({ ok: true, duplicate: true, message: publicMessage(JSON.parse(existingRaw)) });
+          }
+        }
+      }
+
+      let replyTo = null;
+      const replyToId = sanitizeText(body.replyToId || "", 80);
+      if (replyToId) {
+        const rRaw = await kv(["GET", kMsg(replyToId)]);
+        if (!rRaw) {
+          return res.status(404).json({ ok: false, error: "reply_not_found", message: "Original message to reply to was not found." });
+        }
+        const orig = JSON.parse(rRaw);
+        if (orig.channel !== channelId) {
+          return res.status(400).json({ ok: false, error: "cross_channel_reply", message: "Replies must stay in the same channel." });
+        }
+        replyTo = {
+          id: orig.id,
+          authorName: orig.authorName,
+          text: orig.deletedAt ? "[Message removed]" : String(orig.text || "").slice(0, 140),
+        };
+      }
+
+      const membersMap = await hgetallMap(K_MEMBERS);
+      const mentions = await extractMentions(text, membersMap);
+      const seq = Number(await kv(["INCR", K_SEQ]));
+      const msgId = `cmsg-${randomUUID()}`;
+      const member = await upsertMemberAndPresence(user, role, channelId);
+
+      const record = {
+        id: msgId,
+        channel: channelId,
+        userId: user.id,
+        authorName: member.name,
+        authorHandle: member.handle,
+        authorRole: role,
+        authorRoleLabel: displayRoleLabel(role),
+        authorTier: member.tier,
+        avatarColor: member.avatarColor,
+        text,
+        replyTo,
+        mentions,
+        reactions: {},
+        editedAt: null,
+        deletedAt: null,
+        deletedBy: null,
+        createdAt: new Date().toISOString(),
+        seq,
+      };
+
+      const evictedIds = await kv([
+        "EVAL",
+        PUSH_AND_TRIM_LUA,
+        2,
+        kChIds(channelId),
+        kMsg(msgId),
+        JSON.stringify(record),
+        msgId,
+        String(maxChannelIds()),
+      ]);
+      await Promise.all([
+        kv(["SET", kChLastSeq(channelId), String(seq)]),
+        kv(["HSET", kRead(user.id), channelId, String(seq)]),
+        ...(clientMsgId ? [kv(["SET", `nt:comm:dedup:${user.id}:${clientMsgId}`, msgId, "EX", 60])] : []),
+      ]);
+      if (Array.isArray(evictedIds) && evictedIds.length) {
+        await Promise.all(
+          evictedIds
+            .filter((evId) => evId && evId !== msgId)
+            .map((evId) =>
+              withKvLock(`nt:comm:lock:msg:${evId}`, async () => {
+                await kv(["DEL", kMsg(evId)]);
+              }).catch(() => {}),
+            ),
+        );
+      }
+
+      const pub = publicMessage(record);
+      await appendEvent({ seq, type: "message", channel: channelId, messageId: msgId, message: pub });
+
+      for (const targetUid of mentions) {
+        if (targetUid === user.id) continue;
+        const notif = {
+          id: `mn-${randomUUID().slice(0, 8)}`,
+          messageId: msgId,
+          channel: channelId,
+          fromName: member.name,
+          preview: text.slice(0, 100),
+          createdAt: record.createdAt,
+          read: false,
+        };
+        await withKvLock(`nt:comm:lock:mentions:${targetUid}`, async () => {
+          await kv(["LPUSH", kMentions(targetUid), JSON.stringify(notif)]);
+          await kv(["LTRIM", kMentions(targetUid), 0, 49]);
+        });
+      }
+
+      return res.status(201).json({ ok: true, seq, message: pub });
+    }
+
+    if (action === "react") {
+      if (mute) {
+        return res.status(403).json({ ok: false, error: "user_muted", message: "Muted users cannot react to messages." });
+      }
+      if (!(await checkRateLimit(user.id, "react", 30, 30))) {
+        return res.status(429).json({ ok: false, error: "rate_limited", message: "Too many reaction requests." });
+      }
+      const messageId = sanitizeText(body.messageId || "", 80);
+      const emoji = sanitizeText(body.emoji || "", 12);
+      if (!messageId || !ALLOWED_EMOJIS.has(emoji)) {
+        return res.status(400).json({ ok: false, error: "invalid_reaction", message: "Unsupported reaction emoji." });
+      }
+
+      const updated = await withKvLock(`nt:comm:lock:msg:${messageId}`, async () => {
+        const raw = await kv(["GET", kMsg(messageId)]);
+        if (!raw) return null;
+        const msg = JSON.parse(raw);
+        if (!canReadChannel(msg.channel, role, user.tier)) return { __forbidden: true };
+        if (msg.deletedAt) return { __deleted: true };
+        msg.reactions = msg.reactions || {};
+        const arr = Array.isArray(msg.reactions[emoji]) ? [...msg.reactions[emoji]] : [];
+        const idx = arr.indexOf(user.id);
+        if (idx >= 0) arr.splice(idx, 1);
+        else arr.push(user.id);
+        if (arr.length) msg.reactions[emoji] = arr;
+        else delete msg.reactions[emoji];
+        const seq = Number(await kv(["INCR", K_SEQ]));
+        msg.seq = seq;
+        await kv(["SET", kMsg(messageId), JSON.stringify(msg)]);
+        const pub = publicMessage(msg);
+        await appendEvent({ seq, type: "reaction", channel: msg.channel, messageId, message: pub });
+        return pub;
+      });
+
+      if (!updated) return res.status(404).json({ ok: false, error: "not_found", message: "Message not found." });
+      if (updated.__forbidden) return res.status(403).json({ ok: false, error: "forbidden", message: "No access to this channel." });
+      if (updated.__deleted) return res.status(400).json({ ok: false, error: "deleted", message: "Cannot react to a deleted message." });
+      return res.status(200).json({ ok: true, message: updated });
+    }
+
+    if (action === "moderate") {
+      if (!isModOrHigher(role)) {
+        return res.status(403).json({ ok: false, error: "forbidden", message: "Moderator, mentor, or admin role required." });
+      }
+      const modAction = String(body.modAction || "").trim();
+      const targetUserId = sanitizeText(body.targetUserId || "", 80);
+      const reason = sanitizeText(body.reason || "", 240);
+      if (!targetUserId || !["mute", "unmute", "ban", "unban", "set_role"].includes(modAction)) {
+        return res.status(400).json({ ok: false, error: "invalid_moderation", message: "Invalid moderation parameters." });
+      }
+      if (targetUserId === user.id) {
+        return res.status(400).json({ ok: false, error: "self_moderation", message: "You cannot moderate yourself." });
+      }
+      const membersMap = await hgetallMap(K_MEMBERS);
+      const targetRaw = membersMap[targetUserId];
+      if (!targetRaw) {
+        return res.status(404).json({ ok: false, error: "target_not_found", message: "Target member not found in Community directory." });
+      }
+      const targetMember = JSON.parse(targetRaw);
+      if ((targetMember.role === "admin" || targetMember.role === "mentor") && role !== "admin") {
+        return res.status(403).json({ ok: false, error: "forbidden", message: "Only an admin can moderate a mentor or admin." });
+      }
+      if (targetMember.role === "moderator" && !isMentorOrAdmin(role)) {
+        return res.status(403).json({ ok: false, error: "forbidden", message: "Only a mentor or admin can moderate a moderator." });
+      }
+
+      if (modAction === "mute") {
+        const rawMin = Number(body.minutes);
+        const minutes = Number.isFinite(rawMin) ? Math.max(1, Math.min(10080, Math.floor(rawMin))) : 60;
+        const expiresAt = Date.now() + minutes * 60_000;
+        await kv(["HSET", K_MUTES, targetUserId, JSON.stringify({ userId: targetUserId, reason, mutedBy: user.id, mutedAt: Date.now(), expiresAt })]);
+        await writeAuditLog({ action: "mute", actorId: user.id, actorName: user.name, actorRole: role, targetUserId, reason, expiresAt });
+        return res.status(200).json({ ok: true, modAction, targetUserId, expiresAt });
+      }
+      if (modAction === "unmute") {
+        await kv(["HDEL", K_MUTES, targetUserId]);
+        await writeAuditLog({ action: "unmute", actorId: user.id, actorName: user.name, actorRole: role, targetUserId, reason });
+        return res.status(200).json({ ok: true, modAction, targetUserId });
+      }
+      if (modAction === "ban") {
+        await kv(["HSET", K_BANS, targetUserId, JSON.stringify({ userId: targetUserId, reason, bannedBy: user.id, bannedAt: Date.now(), expiresAt: null })]);
+        await writeAuditLog({ action: "ban", actorId: user.id, actorName: user.name, actorRole: role, targetUserId, reason });
+        return res.status(200).json({ ok: true, modAction, targetUserId });
+      }
+      if (modAction === "unban") {
+        await kv(["HDEL", K_BANS, targetUserId]);
+        await writeAuditLog({ action: "unban", actorId: user.id, actorName: user.name, actorRole: role, targetUserId, reason });
+        return res.status(200).json({ ok: true, modAction, targetUserId });
+      }
+      if (modAction === "set_role") {
+        if (!isMentorOrAdmin(role)) {
+          return res.status(403).json({ ok: false, error: "forbidden", message: "Only a mentor or admin can assign moderator roles." });
+        }
+        const newRole = body.role === "moderator" ? "moderator" : "member";
+        if (newRole === "moderator") await kv(["HSET", K_MOD_ROLES, targetUserId, "moderator"]);
+        else await kv(["HDEL", K_MOD_ROLES, targetUserId]);
+        if (targetRaw) {
+          targetMember.role = newRole;
+          targetMember.roleLabel = displayRoleLabel(newRole);
+          await kv(["HSET", K_MEMBERS, targetUserId, JSON.stringify(targetMember)]);
+        }
+        await writeAuditLog({ action: "set_role", actorId: user.id, actorName: user.name, actorRole: role, targetUserId, reason: `role=${newRole}` });
+        return res.status(200).json({ ok: true, modAction, targetUserId, role: newRole });
+      }
+    }
+  }
+
+  if (req.method === "PATCH") {
+    if (mute) {
+      return res.status(403).json({ ok: false, error: "user_muted", message: "Muted users cannot edit messages." });
+    }
+    const messageId = sanitizeText(body.messageId || "", 80);
+    const text = sanitizeText(body.text, MAX_MESSAGE_LEN);
+    if (!messageId || !text) {
+      return res.status(400).json({ ok: false, error: "invalid_edit", message: "Message ID and non-empty text are required." });
+    }
+    const updated = await withKvLock(`nt:comm:lock:msg:${messageId}`, async () => {
+      const raw = await kv(["GET", kMsg(messageId)]);
+      if (!raw) return null;
+      const msg = JSON.parse(raw);
+      if (msg.userId !== user.id) return { __forbidden: true };
+      if (msg.deletedAt) return { __deleted: true };
+      const seq = Number(await kv(["INCR", K_SEQ]));
+      msg.text = text;
+      msg.editedAt = new Date().toISOString();
+      msg.seq = seq;
+      await kv(["SET", kMsg(messageId), JSON.stringify(msg)]);
+      const pub = publicMessage(msg);
+      await appendEvent({ seq, type: "edit", channel: msg.channel, messageId, message: pub });
+      return pub;
+    });
+    if (!updated) return res.status(404).json({ ok: false, error: "not_found", message: "Message not found." });
+    if (updated.__forbidden) return res.status(403).json({ ok: false, error: "forbidden", message: "You can only edit your own messages." });
+    if (updated.__deleted) return res.status(400).json({ ok: false, error: "deleted", message: "Deleted messages cannot be edited." });
+    return res.status(200).json({ ok: true, message: updated });
+  }
+
+  if (req.method === "DELETE") {
+    const messageId = sanitizeText(body.messageId || url.searchParams.get("messageId") || "", 80);
+    if (!messageId) {
+      return res.status(400).json({ ok: false, error: "missing_id", message: "messageId is required." });
+    }
+    const updated = await withKvLock(`nt:comm:lock:msg:${messageId}`, async () => {
+      const raw = await kv(["GET", kMsg(messageId)]);
+      if (!raw) return null;
+      const msg = JSON.parse(raw);
+      const isAuthor = msg.userId === user.id;
+      if (!isAuthor && !isModOrHigher(role)) return { __forbidden: true };
+      if (msg.deletedAt) return publicMessage(msg);
+      const seq = Number(await kv(["INCR", K_SEQ]));
+      msg.deletedAt = new Date().toISOString();
+      msg.deletedBy = isAuthor ? user.id : `${role}:${user.id}`;
+      msg.seq = seq;
+      await kv(["SET", kMsg(messageId), JSON.stringify(msg)]);
+      const pub = publicMessage(msg);
+      await appendEvent({ seq, type: "delete", channel: msg.channel, messageId, message: pub });
+      if (!isAuthor) {
+        await writeAuditLog({
+          action: "delete_message",
+          actorId: user.id,
+          actorName: user.name,
+          actorRole: role,
+          targetUserId: msg.userId,
+          targetMessageId: messageId,
+          channel: msg.channel,
+          reason: sanitizeText(body.reason || "Moderator removal", 200),
+        });
+      }
+      return pub;
+    });
+    if (!updated) return res.status(404).json({ ok: false, error: "not_found", message: "Message not found." });
+    if (updated.__forbidden) return res.status(403).json({ ok: false, error: "forbidden", message: "Permission denied to delete this message." });
+    return res.status(200).json({ ok: true, message: updated });
+  }
+
+  return res.status(405).json({ ok: false, error: "method_not_allowed", message: "Method not allowed." });
+}
