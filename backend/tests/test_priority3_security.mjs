@@ -188,7 +188,8 @@ globalThis.fetch = prevFetch;
 // --- 3. Static verification: no legacy x-admin-role or hardcoded demo passwords ---
 const html = readFileSync(resolve(root, "pipforge_trading_chart_v7.html"), "utf8");
 assert(!/x-admin-role/i.test(html), "pipforge_trading_chart_v7.html still sends x-admin-role");
-assert(html.includes("isLocalDev()"), "Google demo button is not gated by isLocalDev()");
+assert(html.includes("/api/auth/google-start"), "Google Sign-In does not use /api/auth/google-start");
+assert(!html.includes("Demo Trader"), "Legacy client-side Google demo user must not remain");
 
 // Parse every inline <script> block in pipforge_trading_chart_v7.html.
 const inlineScripts = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)];

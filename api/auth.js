@@ -11,16 +11,43 @@
 // cookie and returned as a bearer token for non-browser clients.
 // Roles: member by default; admin only for ADMIN_EMAILS allowlist emails.
 
-import { createHmac, pbkdf2Sync, randomBytes, timingSafeEqual, randomUUID, createHash } from "node:crypto";
+import { createHmac, pbkdf2Sync, randomBytes, timingSafeEqual, randomUUID, createHash, createPublicKey, createVerify } from "node:crypto";
 import bcrypt from "bcryptjs";
-import { bodyErrorResponse, readBody, requireTrustedOrigin, roleForEmail } from "./_workspace.js";
+import { bodyErrorResponse, readBody, requireTrustedOrigin, roleForEmail, withKvLock } from "./_workspace.js";
 
 export const config = { api: { bodyParser: false } };
 
 const COOKIE = "nt_session";
+const GAUTH_TX_COOKIE = "nt_gauth_tx";
 const TTL = 7 * 24 * 3600;
 const ITERATIONS = 310000;
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
+const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
+const GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
+const GOOGLE_AUTH_SCOPE = "openid email profile";
+const CONSUME_LUA = `
+local val = redis.call('GET', KEYS[1])
+if not val then
+  return nil
+end
+redis.call('DEL', KEYS[1])
+return val
+`;
+let _jwksCache = { keys: [], expiresAt: 0 };
+
+function googleAuthClientId() {
+  return String(process.env.GOOGLE_AUTH_CLIENT_ID || process.env.GOOGLE_CLIENT_ID || "").trim();
+}
+function googleAuthClientSecret() {
+  return String(process.env.GOOGLE_AUTH_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET || "").trim();
+}
+function googleAuthRedirectUri() {
+  return String(process.env.GOOGLE_AUTH_REDIRECT_URI || "").trim();
+}
+function googleAuthConfigured() {
+  return Boolean(googleAuthClientId() && googleAuthClientSecret() && googleAuthRedirectUri());
+}
 
 function missingEnv() {
   const missing = [];
@@ -108,6 +135,114 @@ async function sendResetEmail(email, token) {
   }
 }
 
+async function sendVerificationEmail(email, token) {
+  if (!emailConfigured()) return false;
+  const base = process.env.APP_BASE_URL.trim().replace(/\/$/, "");
+  const link = `${base}/#verify-email?email=${encodeURIComponent(email)}&token=${encodeURIComponent(token)}`;
+  try {
+    const response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${process.env.RESEND_API_KEY.trim()}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: process.env.EMAIL_FROM.trim(),
+        to: [email],
+        subject: "Verify your NobodyTrader email",
+        text: `Use this link to verify your NobodyTrader email address. It expires in 30 minutes.\n\n${link}\n`,
+      }),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function getGoogleJwks() {
+  if (_jwksCache.keys.length && Date.now() < _jwksCache.expiresAt) {
+    return _jwksCache.keys;
+  }
+  const ctrl = new AbortController();
+  const tid = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    const r = await fetch(GOOGLE_JWKS_URL, { signal: ctrl.signal });
+    if (!r.ok) throw new Error(`JWKS HTTP ${r.status}`);
+    const data = await r.json();
+    if (!Array.isArray(data?.keys) || !data.keys.length) throw new Error("Invalid JWKS");
+    _jwksCache = { keys: data.keys, expiresAt: Date.now() + 3600 * 1000 };
+    return data.keys;
+  } finally {
+    clearTimeout(tid);
+  }
+}
+
+async function verifyGoogleIdToken(idToken, expectedNonce) {
+  const parts = String(idToken || "").split(".");
+  if (parts.length !== 3) throw new Error("Malformed ID token");
+  const [hdrB64, payB64, sigB64] = parts;
+  const header = JSON.parse(Buffer.from(hdrB64, "base64url").toString("utf8"));
+  const payload = JSON.parse(Buffer.from(payB64, "base64url").toString("utf8"));
+  if (header?.alg !== "RS256" || !header?.kid) throw new Error("Unsupported ID token algorithm");
+
+  const keys = await getGoogleJwks();
+  let jwk = keys.find((k) => k.kid === header.kid);
+  if (!jwk) {
+    _jwksCache = { keys: [], expiresAt: 0 };
+    const freshKeys = await getGoogleJwks();
+    jwk = freshKeys.find((k) => k.kid === header.kid);
+  }
+  if (!jwk) throw new Error("Unknown Google signing key");
+
+  const pubKey = createPublicKey({ key: jwk, format: "jwk" });
+  const verifier = createVerify("RSA-SHA256");
+  verifier.update(`${hdrB64}.${payB64}`);
+  verifier.end();
+  if (!verifier.verify(pubKey, Buffer.from(sigB64, "base64url"))) {
+    throw new Error("Invalid ID token signature");
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  if (!["https://accounts.google.com", "accounts.google.com"].includes(payload?.iss)) {
+    throw new Error("Invalid ID token issuer");
+  }
+  if (payload?.aud !== googleAuthClientId()) {
+    throw new Error("Invalid ID token audience");
+  }
+  if (!Number.isFinite(Number(payload?.exp)) || Number(payload.exp) <= now) {
+    throw new Error("Expired ID token");
+  }
+  if (expectedNonce && payload?.nonce !== expectedNonce) {
+    throw new Error("Invalid ID token nonce");
+  }
+  const sub = String(payload?.sub || "").trim();
+  const email = String(payload?.email || "").trim().toLowerCase();
+  if (!sub || !EMAIL_RE.test(email)) throw new Error("Missing Google subject or email");
+  if (payload?.email_verified !== true) throw new Error("Google email is not verified");
+  return {
+    sub,
+    email,
+    name: String(payload?.name || email.split("@")[0] || "Trader").trim().slice(0, 80),
+  };
+}
+
+function cookieFromRequest(req, name) {
+  const cookie = String(req.headers?.cookie || "");
+  const match = cookie.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
+  return match ? decodeURIComponent(match[1]) : "";
+}
+
+function appendSetCookie(res, cookieStr) {
+  const prev = typeof res.getHeader === "function" ? res.getHeader("Set-Cookie") : undefined;
+  if (!prev) {
+    res.setHeader("Set-Cookie", cookieStr);
+  } else if (Array.isArray(prev)) {
+    res.setHeader("Set-Cookie", [...prev, cookieStr]);
+  } else {
+    res.setHeader("Set-Cookie", [prev, cookieStr]);
+  }
+}
+
 function resetHashesMatch(left, right) {
   const a = Buffer.from(String(left || ""));
   const b = Buffer.from(String(right || ""));
@@ -144,6 +279,8 @@ function publicUser(user) {
   return {
     id: user.id, name: user.name, handle: user.handle || "", email: user.email,
     role: user.role, tier: user.tier || "Free", status: user.status || "active",
+    emailVerified: Boolean(user.emailVerified),
+    authProviders: Array.isArray(user.authProviders) ? user.authProviders : ["password"],
     online: true, joinedAt: (user.createdAt || "").slice(0, 10),
     avatarInitials: initials, bio: "", specialty: "", country: "India",
     preferredLanguage: "English", experience: "",
@@ -172,7 +309,7 @@ async function rateLimit(req, action, email) {
   return count <= limit && ipCount <= ipLimit;
 }
 
-async function issueSession(res, user, status = 200) {
+async function issueSession(res, user, status = 200, redirectTo = "") {
   const jti = randomUUID().replace(/-/g, "");
   const exp = Math.floor(Date.now() / 1000) + TTL;
   await kv(["SET", `nt:session:${jti}`,
@@ -183,8 +320,14 @@ async function issueSession(res, user, status = 200) {
     tv: user.tokenVersion, iat: Math.floor(Date.now() / 1000), exp,
   });
   const secure = String(reqProto(res)).includes("https");
-  res.setHeader("Set-Cookie",
-    `${COOKIE}=${encodeURIComponent(token)}; Max-Age=${TTL}; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`);
+  appendSetCookie(
+    res,
+    `${COOKIE}=${encodeURIComponent(token)}; Max-Age=${TTL}; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`,
+  );
+  if (redirectTo) {
+    res.setHeader("Location", redirectTo);
+    return res.status(302).end();
+  }
   return res.status(status).json({ ok: true, user: publicUser(user), expires_at: exp });
 }
 
@@ -264,6 +407,7 @@ export default async function handler(req, res) {
         email, name,
         handle: "@" + email.split("@")[0].replace(/[^a-z0-9_]+/g, "_"),
         role: roleForEmail(email), tier: "Free", status: "active",
+        emailVerified: false, authProviders: ["password"],
         passwordHash: hashPassword(password), tokenVersion: 1,
         createdAt: new Date().toISOString(),
       };
@@ -279,6 +423,9 @@ export default async function handler(req, res) {
       if (!(await rateLimit(req, "login", email))) return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
       const raw = await kv(["GET", `nt:user:${email}`]);
       const user = raw ? JSON.parse(raw) : null;
+      if (user && !user.passwordHash && user.googleSub) {
+        return fail(res, 401, "google_account_only", "This account uses Google Sign-In. Click Continue with Google to sign in.");
+      }
       if (!user || !verifyPassword(String(body.password || ""), user.passwordHash)) {
         return fail(res, 401, "invalid_credentials", "Invalid email or password.");
       }
@@ -368,6 +515,311 @@ export default async function handler(req, res) {
       user.tokenVersion = Number(user.tokenVersion || 1) + 1;
       await kv(["SET", `nt:user:${email}`, JSON.stringify(user)]);
       return issueSession(res, user);
+    }
+
+    if (req.method === "POST" && action === "resend-verification") {
+      if (!requireTrustedOrigin(req, res)) return;
+      const body = await readBody(req);
+      const email = String(body.email || "").trim().toLowerCase();
+      if (!EMAIL_RE.test(email)) return fail(res, 422, "invalid_email", "Enter a valid email address.");
+      if (!(await rateLimit(req, "verify-resend", email))) {
+        return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
+      }
+      const raw = await kv(["GET", `nt:user:${email}`]);
+      if (raw) {
+        const user = JSON.parse(raw);
+        if (user.emailVerified !== true && user.status !== "suspended") {
+          const token = randomBytes(32).toString("base64url");
+          await kv(["SET", `nt:verify:${email}`, JSON.stringify({
+            tokenHash: hashResetToken(token),
+            exp: Math.floor(Date.now() / 1000) + 1800,
+          }), "EX", 1800]);
+          if (emailConfigured()) await sendVerificationEmail(email, token);
+        }
+      }
+      const configured = emailConfigured();
+      return res.status(200).json({
+        ok: true,
+        delivery: configured ? "email" : "pending",
+        message: configured
+          ? "If an unverified account exists for this email, a verification link has been sent."
+          : "If an unverified account exists for this email, a verification link will be sent when email delivery is configured.",
+      });
+    }
+
+    if (req.method === "POST" && action === "verify-email") {
+      if (!requireTrustedOrigin(req, res)) return;
+      const body = await readBody(req);
+      const email = String(body.email || "").trim().toLowerCase();
+      const token = String(body.token || "");
+      if (!EMAIL_RE.test(email) || !token) {
+        return fail(res, 400, "invalid_verification", "This verification link is invalid or has expired.");
+      }
+      if (!(await rateLimit(req, "verify-confirm", email))) {
+        return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
+      }
+      const verifyRaw = await kv([
+        "EVAL",
+        "local raw = redis.call('GET', KEYS[1]); if not raw then return false end; local ok, data = pcall(cjson.decode, raw); if (not ok) or data.tokenHash ~= ARGV[1] or tonumber(data.exp) <= tonumber(ARGV[2]) then return false end; redis.call('DEL', KEYS[1]); return raw;",
+        "1",
+        `nt:verify:${email}`,
+        hashResetToken(token),
+        String(Math.floor(Date.now() / 1000)),
+      ]);
+      const userRaw = verifyRaw ? await kv(["GET", `nt:user:${email}`]) : null;
+      const user = userRaw ? JSON.parse(userRaw) : null;
+      if (!verifyRaw || !user || user.status === "suspended") {
+        return fail(res, 400, "invalid_verification", "This verification link is invalid or has expired.");
+      }
+      user.emailVerified = true;
+      user.emailVerifiedAt = new Date().toISOString();
+      await kv(["SET", `nt:user:${email}`, JSON.stringify(user)]);
+      return res.status(200).json({ ok: true, verified: true, message: "Your email has been verified." });
+    }
+
+    if (req.method === "GET" && action === "google-status") {
+      return res.status(200).json({ ok: true, configured: googleAuthConfigured() });
+    }
+
+    if (req.method === "POST" && action === "google-start") {
+      if (!requireTrustedOrigin(req, res)) return;
+      if (!googleAuthConfigured()) {
+        return fail(res, 503, "google_auth_not_configured", "Google Sign-In is not configured on the server yet.");
+      }
+      if (!(await rateLimit(req, "google-start", "ip"))) {
+        return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
+      }
+      const actor = await currentUser(req);
+      const state = randomBytes(24).toString("base64url");
+      const nonce = randomBytes(24).toString("base64url");
+      const codeVerifier = randomBytes(32).toString("base64url");
+      const codeChallenge = createHash("sha256").update(codeVerifier).digest("base64url");
+      const exp = Math.floor(Date.now() / 1000) + 300;
+      await kv([
+        "SET",
+        `nt:auth:gstate:${state}`,
+        JSON.stringify({
+          state,
+          nonce,
+          codeVerifier,
+          linkUserEmail: actor ? actor.email : "",
+          exp,
+        }),
+        "EX",
+        300,
+      ]);
+      const txToken = sign({ state, exp });
+      const secure = String(req.headers?.["x-forwarded-proto"] || "").includes("https");
+      appendSetCookie(
+        res,
+        `${GAUTH_TX_COOKIE}=${encodeURIComponent(txToken)}; Max-Age=300; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`,
+      );
+      const params = new URLSearchParams({
+        client_id: googleAuthClientId(),
+        redirect_uri: googleAuthRedirectUri(),
+        response_type: "code",
+        scope: GOOGLE_AUTH_SCOPE,
+        state,
+        nonce,
+        code_challenge: codeChallenge,
+        code_challenge_method: "S256",
+        prompt: "select_account",
+      });
+      return res.status(200).json({ ok: true, authUrl: `${GOOGLE_AUTH_URL}?${params.toString()}` });
+    }
+
+    if (req.method === "GET" && action === "google-callback") {
+      const jsonMode = String(req.query?.format || "").toLowerCase() === "json";
+      const failCb = (status, code, msg) => {
+        if (jsonMode) return fail(res, status, code, msg);
+        res.setHeader("Location", `/#signin?gerr=${encodeURIComponent(msg)}`);
+        return res.status(302).end();
+      };
+      if (!googleAuthConfigured()) {
+        return failCb(503, "google_auth_not_configured", "Google Sign-In is not configured.");
+      }
+      if (req.query?.error) {
+        return failCb(400, "oauth_denied", "Google sign-in was cancelled or denied.");
+      }
+      const state = String(req.query?.state || "").trim();
+      const code = String(req.query?.code || "").trim();
+      const txPayload = parseToken(cookieFromRequest(req, GAUTH_TX_COOKIE));
+      const secure = String(req.headers?.["x-forwarded-proto"] || "").includes("https");
+      appendSetCookie(
+        res,
+        `${GAUTH_TX_COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`,
+      );
+      if (!state || !txPayload?.state || txPayload.state !== state || !code || code.length > 2048) {
+        return failCb(400, "invalid_state", "Google sign-in session expired or is invalid. Please try again.");
+      }
+      const stateRaw = await kv(["EVAL", CONSUME_LUA, "1", `nt:auth:gstate:${state}`]);
+      if (!stateRaw) {
+        return failCb(400, "invalid_state", "Google sign-in session expired or was already used.");
+      }
+      const stateData = JSON.parse(stateRaw);
+      if (!stateData?.exp || stateData.exp <= Math.floor(Date.now() / 1000)) {
+        return failCb(400, "invalid_state", "Google sign-in session expired. Please try again.");
+      }
+
+      const ctrl = new AbortController();
+      const tid = setTimeout(() => ctrl.abort(), 8000);
+      let tokenJson;
+      try {
+        const tr = await fetch(GOOGLE_TOKEN_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            code,
+            client_id: googleAuthClientId(),
+            client_secret: googleAuthClientSecret(),
+            redirect_uri: googleAuthRedirectUri(),
+            grant_type: "authorization_code",
+            code_verifier: stateData.codeVerifier,
+          }).toString(),
+          signal: ctrl.signal,
+        });
+        tokenJson = await tr.json().catch(() => ({}));
+        if (!tr.ok || !tokenJson?.id_token) {
+          return failCb(502, "oauth_exchange_failed", "Could not verify Google sign-in response.");
+        }
+      } finally {
+        clearTimeout(tid);
+      }
+
+      let gUser;
+      try {
+        gUser = await verifyGoogleIdToken(tokenJson.id_token, stateData.nonce);
+      } catch {
+        return failCb(401, "invalid_id_token", "Could not verify your Google identity token.");
+      }
+
+      const linkedEmail = await kv(["GET", `nt:auth:google:${gUser.sub}`]);
+      if (linkedEmail) {
+        const existingRaw = await kv(["GET", `nt:user:${linkedEmail}`]);
+        if (!existingRaw) return failCb(404, "account_missing", "Linked account not found.");
+        const user = JSON.parse(existingRaw);
+        if (user.status === "suspended") return failCb(403, "suspended", "This account is suspended.");
+        user.role = roleForEmail(user.email);
+        user.emailVerified = true;
+        await kv(["SET", `nt:user:${user.email}`, JSON.stringify(user)]);
+        return issueSession(res, user, 200, jsonMode ? "" : "/#profile");
+      }
+
+      const existingByEmailRaw = await kv(["GET", `nt:user:${gUser.email}`]);
+      if (!existingByEmailRaw) {
+        const newUser = {
+          id: `usr-${randomUUID().replace(/-/g, "").slice(0, 16)}`,
+          email: gUser.email,
+          name: gUser.name,
+          handle: "@" + gUser.email.split("@")[0].replace(/[^a-z0-9_]+/g, "_"),
+          role: roleForEmail(gUser.email),
+          tier: "Free",
+          status: "active",
+          emailVerified: true,
+          googleSub: gUser.sub,
+          authProviders: ["google"],
+          passwordHash: "",
+          tokenVersion: 1,
+          createdAt: new Date().toISOString(),
+        };
+        const created = await kv(["SET", `nt:user:${gUser.email}`, JSON.stringify(newUser), "NX"]);
+        if (!created) {
+          return failCb(409, "link_required", "An account with this email already exists. Sign in to link Google.");
+        }
+        const subClaimed = await kv(["SET", `nt:auth:google:${gUser.sub}`, gUser.email, "NX"]);
+        if (!subClaimed) {
+          await kv(["DEL", `nt:user:${gUser.email}`]);
+          return failCb(409, "google_already_linked", "This Google account is already linked.");
+        }
+        return issueSession(res, newUser, 201, jsonMode ? "" : "/#profile");
+      }
+
+      const existingUser = JSON.parse(existingByEmailRaw);
+      if (existingUser.status === "suspended") return failCb(403, "suspended", "This account is suspended.");
+      if (existingUser.googleSub && existingUser.googleSub !== gUser.sub) {
+        return failCb(409, "google_mismatch", "This email is already linked to a different Google account.");
+      }
+
+      if (stateData.linkUserEmail && stateData.linkUserEmail === gUser.email) {
+        await withKvLock(`nt:lock:user:${gUser.email}`, async () => {
+          const freshRaw = await kv(["GET", `nt:user:${gUser.email}`]);
+          const fresh = freshRaw ? JSON.parse(freshRaw) : existingUser;
+          if (fresh.googleSub && fresh.googleSub !== gUser.sub) throw new Error("google_mismatch");
+          const subClaimed = await kv(["SET", `nt:auth:google:${gUser.sub}`, gUser.email, "NX"]);
+          if (!subClaimed) throw new Error("google_already_linked");
+          fresh.googleSub = gUser.sub;
+          fresh.emailVerified = true;
+          fresh.authProviders = [...new Set([...(fresh.authProviders || ["password"]), "google"])];
+          await kv(["SET", `nt:user:${gUser.email}`, JSON.stringify(fresh)]);
+        });
+        const updated = JSON.parse(await kv(["GET", `nt:user:${gUser.email}`]));
+        return issueSession(res, updated, 200, jsonMode ? "" : "/#profile");
+      }
+
+      const linkToken = randomBytes(24).toString("base64url");
+      await kv([
+        "SET",
+        `nt:auth:glink:${linkToken}`,
+        JSON.stringify({ email: gUser.email, sub: gUser.sub, exp: Math.floor(Date.now() / 1000) + 600 }),
+        "EX",
+        600,
+      ]);
+      if (jsonMode) {
+        return res.status(409).json({
+          ok: false,
+          error: "link_required",
+          requiresLink: true,
+          linkToken,
+          email: gUser.email,
+          message: "An account with this email already exists. Enter your password to link Google Sign-In.",
+        });
+      }
+      res.setHeader("Location", `/#signin?glink=${encodeURIComponent(linkToken)}&email=${encodeURIComponent(gUser.email)}`);
+      return res.status(302).end();
+    }
+
+    if (req.method === "POST" && action === "google-link") {
+      if (!requireTrustedOrigin(req, res)) return;
+      const body = await readBody(req);
+      const linkToken = String(body.linkToken || "").trim();
+      const password = String(body.password || "");
+      if (!linkToken || !password) return fail(res, 400, "invalid_link_request", "Missing link token or password.");
+      const linkRaw = await kv(["GET", `nt:auth:glink:${linkToken}`]);
+      if (!linkRaw) return fail(res, 400, "link_expired", "Google link request expired. Please try Continue with Google again.");
+      const linkData = JSON.parse(linkRaw);
+      if (!linkData?.exp || linkData.exp <= Math.floor(Date.now() / 1000)) {
+        await kv(["DEL", `nt:auth:glink:${linkToken}`]);
+        return fail(res, 400, "link_expired", "Google link request expired. Please try Continue with Google again.");
+      }
+      if (!(await rateLimit(req, "google-link", linkData.email))) {
+        return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
+      }
+      const userRaw = await kv(["GET", `nt:user:${linkData.email}`]);
+      const user = userRaw ? JSON.parse(userRaw) : null;
+      if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
+        return fail(res, 401, "invalid_credentials", "Invalid password. Account linking was not approved.");
+      }
+      if (user.status === "suspended") return fail(res, 403, "suspended", "This account is suspended.");
+      const consumed = await kv(["EVAL", CONSUME_LUA, "1", `nt:auth:glink:${linkToken}`]);
+      if (!consumed) return fail(res, 400, "link_expired", "Google link request was already used.");
+
+      const linkedUser = await withKvLock(`nt:lock:user:${linkData.email}`, async () => {
+        const fresh = JSON.parse(await kv(["GET", `nt:user:${linkData.email}`]));
+        if (fresh.googleSub && fresh.googleSub !== linkData.sub) {
+          throw new Error("google_mismatch");
+        }
+        const claimed = await kv(["SET", `nt:auth:google:${linkData.sub}`, linkData.email, "NX"]);
+        if (!claimed && (await kv(["GET", `nt:auth:google:${linkData.sub}`])) !== linkData.email) {
+          throw new Error("google_already_linked");
+        }
+        fresh.googleSub = linkData.sub;
+        fresh.emailVerified = true;
+        fresh.role = roleForEmail(fresh.email);
+        fresh.authProviders = [...new Set([...(fresh.authProviders || ["password"]), "google"])];
+        await kv(["SET", `nt:user:${fresh.email}`, JSON.stringify(fresh)]);
+        return fresh;
+      });
+      return issueSession(res, linkedUser, 200);
     }
 
     return fail(res, 405, "method_not_allowed", "Method/action not supported.");
