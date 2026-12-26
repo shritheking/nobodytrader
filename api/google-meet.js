@@ -511,6 +511,18 @@ export async function endMeetConferenceForUser(actor, spaceNameOrId) {
 }
 
 export default async function handler(req, res) {
+  const reqStart = performance.now();
+  if (typeof res.setHeader === "function") {
+    const stamp = () => res.setHeader("X-Server-Timing", `total;dur=${Math.max(0, Math.round(performance.now() - reqStart))}`);
+    if (typeof res.json === "function") {
+      const origJson = res.json.bind(res);
+      res.json = (body) => { stamp(); return origJson(body); };
+    }
+    if (typeof res.end === "function") {
+      const origEnd = res.end.bind(res);
+      res.end = (...args) => { stamp(); return origEnd(...args); };
+    }
+  }
   cors(res, req);
   if (req.method === "OPTIONS") return res.status(204).end();
   if (!requireTrustedOrigin(req, res)) return;

@@ -162,11 +162,12 @@ async function rateLimit(req, action, email) {
   const ip = String(req.headers?.["x-forwarded-for"] || "unknown").split(",")[0].trim();
   const limit = Number(process.env.AUTH_RATE_LIMIT || 20);
   const key = `nt:rl:${action}:${ip}:${email}`;
-  const count = await kv(["INCR", key]);
-  if (count === 1) await kv(["EXPIRE", key, 900]);
   const ipKey = `nt:rl:${action}:ip:${ip}`;
-  const ipCount = await kv(["INCR", ipKey]);
-  if (ipCount === 1) await kv(["EXPIRE", ipKey, 900]);
+  const [count, ipCount] = await Promise.all([kv(["INCR", key]), kv(["INCR", ipKey])]);
+  const expiries = [];
+  if (count === 1) expiries.push(kv(["EXPIRE", key, 900]));
+  if (ipCount === 1) expiries.push(kv(["EXPIRE", ipKey, 900]));
+  if (expiries.length) await Promise.all(expiries);
   const ipLimit = Number(process.env.AUTH_IP_RATE_LIMIT || Math.max(limit * 3, 60));
   return count <= limit && ipCount <= ipLimit;
 }
@@ -194,10 +195,11 @@ function reqProto(res) {
 async function currentUser(req) {
   const payload = parseToken(tokenFromRequest(req));
   if (!payload) return null;
-  const sessionRaw = await kv(["GET", `nt:session:${payload.jti}`]);
-  if (!sessionRaw) return null;
-  const userRaw = await kv(["GET", `nt:user:${payload.email}`]);
-  if (!userRaw) return null;
+  const [sessionRaw, userRaw] = await Promise.all([
+    kv(["GET", `nt:session:${payload.jti}`]),
+    kv(["GET", `nt:user:${payload.email}`]),
+  ]);
+  if (!sessionRaw || !userRaw) return null;
   const user = JSON.parse(userRaw);
   if (user.status === "suspended" || payload.tv !== user.tokenVersion) return null;
   const wanted = roleForEmail(user.email);
@@ -213,6 +215,18 @@ function fail(res, status, error, message) {
 }
 
 export default async function handler(req, res) {
+  const reqStart = performance.now();
+  if (typeof res.setHeader === "function") {
+    const stamp = () => res.setHeader("X-Server-Timing", `total;dur=${Math.max(0, Math.round(performance.now() - reqStart))}`);
+    if (typeof res.json === "function") {
+      const origJson = res.json.bind(res);
+      res.json = (body) => { stamp(); return origJson(body); };
+    }
+    if (typeof res.end === "function") {
+      const origEnd = res.end.bind(res);
+      res.end = (...args) => { stamp(); return origEnd(...args); };
+    }
+  }
   const action = String(req.query?.action || "status").toLowerCase();
   const missing = missingEnv();
 

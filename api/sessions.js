@@ -56,10 +56,12 @@ redis.call('SREM', KEYS[4], ARGV[2])
 return 1
 `;
 
-async function isMentorOrAdmin(req) {
-  const user = await currentUser(req);
+async function isMentorOrAdmin(req, preloadedUser) {
+  const user = preloadedUser !== undefined ? preloadedUser : await currentUser(req);
   if (user && (user.role === "admin" || user.role === "mentor")) return user;
-  if (await isAdmin(req)) return { id: "admin", role: "admin", name: "Admin" };
+  if ((!user || req.headers?.["x-admin-key"]) && await isAdmin(req)) {
+    return { id: "admin", role: "admin", name: "Admin" };
+  }
   return null;
 }
 
@@ -148,20 +150,42 @@ async function sessionForUser(session, seatsTaken, user) {
 }
 
 async function sessionsWithSeats(sessions, user) {
-  const out = [];
-  for (const session of sessions) {
-    out.push(await sessionForUser(session, kvConfigured() ? await seatsTaken(session.id) : 0, user));
-  }
-  return out;
+  return Promise.all(sessions.map(async (session) => {
+    const [taken, canSee] = await Promise.all([
+      kvConfigured() ? seatsTaken(session.id) : 0,
+      canSeeGoogleMeet(user, session),
+    ]);
+    const item = publicSession(session, taken);
+    if (canSee) {
+      item.googleMeetUri = session.googleMeetUri;
+      if (user.role === "admin" || (user.role === "mentor" && session.hostUserId === user.id)) {
+        item.googleMeetSpaceName = session.googleMeetSpaceName || "";
+      }
+    }
+    return item;
+  }));
 }
 
 export default async function handler(req, res) {
+  const reqStart = performance.now();
+  if (typeof res.setHeader === "function") {
+    const stamp = () => res.setHeader("X-Server-Timing", `total;dur=${Math.max(0, Math.round(performance.now() - reqStart))}`);
+    if (typeof res.json === "function") {
+      const origJson = res.json.bind(res);
+      res.json = (body) => { stamp(); return origJson(body); };
+    }
+    if (typeof res.end === "function") {
+      const origEnd = res.end.bind(res);
+      res.end = (...args) => { stamp(); return origEnd(...args); };
+    }
+  }
   cors(res, req);
   if (req.method === "OPTIONS") return res.status(204).end();
   if (!requireTrustedOrigin(req, res)) return;
   const kind = routeKind(req);
 
   if (kind === "market") {
+    if (typeof res.setHeader === "function") res.setHeader("Cache-Control", "public, max-age=30");
     return res.status(200).json({ ok: true, sessions: marketSessionsNow() });
   }
 
@@ -175,21 +199,31 @@ export default async function handler(req, res) {
     if (kind === "mine") {
       const user = await currentUser(req);
       if (!user) return fail(res, 401, "unauthorized", "Please sign in to continue.");
-      const ids = (await kv(["SMEMBERS", `nt:ws:myrsv:${user.id}`])) || [];
+      const [idsRaw, sessions] = await Promise.all([
+        kv(["SMEMBERS", `nt:ws:myrsv:${user.id}`]),
+        readSessions(),
+      ]);
+      const ids = idsRaw || [];
+      const raws = await Promise.all(ids.map((sessionId) => kv(["GET", `nt:ws:rsv:${sessionId}:${user.id}`])));
+      const sessionById = new Map(sessions.map((s) => [s.id, s]));
       const reservations = [];
-      const sessions = await readSessions();
-      for (const sessionId of ids) {
-        const raw = await kv(["GET", `nt:ws:rsv:${sessionId}:${user.id}`]);
+      for (let i = 0; i < ids.length; i++) {
+        const raw = raws[i];
         if (!raw) continue;
+        const sessionId = ids[i];
         const row = JSON.parse(raw);
-        const session = sessions.find((s) => s.id === sessionId) || {};
+        const session = sessionById.get(sessionId) || {};
         const item = publicReservation({
           ...row,
           title: session.title || "",
           day: session.day || "",
           timeLabel: session.timeLabel || "",
         });
-        if (await canSeeGoogleMeet(user, session)) {
+        if (
+          session.meetingProvider === "google_meet" &&
+          session.googleMeetUri &&
+          !["COMPLETED", "CANCELLED", "ENDED", "EXPIRED"].includes(session.status)
+        ) {
           item.googleMeetUri = session.googleMeetUri;
         }
         reservations.push(item);
@@ -257,11 +291,15 @@ export default async function handler(req, res) {
         return fail(res, user ? 403 : 401, user ? "forbidden" : "unauthorized", "Mentor or administrator role required.");
       }
       const id = String(req.query?.id || "");
-      if (!(await readSessionById(id))) return fail(res, 404, "not_found", "Session not found.");
-      const userIds = (await kv(["SMEMBERS", `nt:ws:rsvusers:${id}`])) || [];
+      const [session, userIdsRaw] = await Promise.all([
+        readSessionById(id),
+        kv(["SMEMBERS", `nt:ws:rsvusers:${id}`]),
+      ]);
+      if (!session) return fail(res, 404, "not_found", "Session not found.");
+      const userIds = userIdsRaw || [];
+      const raws = await Promise.all(userIds.map((userId) => kv(["GET", `nt:ws:rsv:${id}:${userId}`])));
       const reservations = [];
-      for (const userId of userIds) {
-        const raw = await kv(["GET", `nt:ws:rsv:${id}:${userId}`]);
+      for (const raw of raws) {
         if (!raw) continue;
         reservations.push(publicReservation(JSON.parse(raw)));
       }
@@ -277,7 +315,7 @@ export default async function handler(req, res) {
       }
       const viewer = await currentUser(req);
       if (req.method === "PATCH") {
-        const actor = await isMentorOrAdmin(req);
+        const actor = await isMentorOrAdmin(req, viewer);
         if (!actor) return fail(res, 403, "forbidden", "Mentor or administrator role required.");
         const body = await readBody(req);
         const taken = await seatsTaken(id);

@@ -223,8 +223,10 @@ export function roleForEmail(email) {
 
 export async function ensureSeeded() {
   if (!kvConfigured()) return false;
-  const seeded = await kv(["GET", "nt:ws:seeded"]);
-  const version = await kv(["GET", "nt:ws:seed_version"]);
+  const [seeded, version] = await Promise.all([
+    kv(["GET", "nt:ws:seeded"]),
+    kv(["GET", "nt:ws:seed_version"]),
+  ]);
   if (seeded && version === "html-v7") return true;
   const sessions = SESSIONS_SEED.map((s) => ({ ...s }));
   await kv(["SET", "nt:ws:watchlist", JSON.stringify(WATCHLIST_SEED)]);
@@ -407,10 +409,11 @@ export async function currentUser(req) {
   const payload = authPayload(req);
   if (!payload?.jti || !payload?.email) return null;
   if (!kvConfigured()) return null;
-  const sessionRaw = await kv(["GET", `nt:session:${payload.jti}`]);
-  if (!sessionRaw) return null;
-  const userRaw = await kv(["GET", `nt:user:${payload.email}`]);
-  if (!userRaw) return null;
+  const [sessionRaw, userRaw] = await Promise.all([
+    kv(["GET", `nt:session:${payload.jti}`]),
+    kv(["GET", `nt:user:${payload.email}`]),
+  ]);
+  if (!sessionRaw || !userRaw) return null;
   const user = JSON.parse(userRaw);
   if (user.status === "suspended" || payload.tv !== user.tokenVersion) return null;
   const wanted = roleForEmail(user.email);
