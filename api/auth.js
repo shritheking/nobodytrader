@@ -111,10 +111,21 @@ function emailConfigured() {
   );
 }
 
-async function sendResetEmail(email, token) {
-  if (!emailConfigured()) return false;
-  const base = process.env.APP_BASE_URL.trim().replace(/\/$/, "");
-  const link = `${base}/#reset-password?email=${encodeURIComponent(email)}&token=${encodeURIComponent(token)}`;
+function isResendTestingMode() {
+  return String(process.env.EMAIL_FROM || "").trim().toLowerCase() === "onboarding@resend.dev";
+}
+
+function isAllowedTestRecipient(email) {
+  if (!isResendTestingMode()) return true;
+  const allowed = String(process.env.RESEND_TEST_TO || "").trim().toLowerCase();
+  return Boolean(allowed) && String(email || "").trim().toLowerCase() === allowed;
+}
+
+async function sendResendEmail(email, subject, text) {
+  if (!emailConfigured()) return { ok: false, status: 0, reason: "not_configured" };
+  if (!isAllowedTestRecipient(email)) return { ok: false, status: 403, reason: "restricted" };
+  const ctrl = new AbortController();
+  const tid = setTimeout(() => ctrl.abort(), 8000);
   try {
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -125,38 +136,37 @@ async function sendResetEmail(email, token) {
       body: JSON.stringify({
         from: process.env.EMAIL_FROM.trim(),
         to: [email],
-        subject: "Reset your NobodyTrader password",
-        text: `Use this link to choose a new password. It expires in 30 minutes.\n\n${link}\n`,
+        subject,
+        text,
       }),
+      signal: ctrl.signal,
     });
-    return response.ok;
+    return { ok: Boolean(response?.ok), status: Number(response?.status || 0), reason: response?.ok ? "" : "rejected" };
   } catch {
-    return false;
+    return { ok: false, status: 0, reason: "network_error" };
+  } finally {
+    clearTimeout(tid);
   }
 }
 
+async function sendResetEmail(email, token) {
+  const base = process.env.APP_BASE_URL.trim().replace(/\/$/, "");
+  const link = `${base}/#reset-password?email=${encodeURIComponent(email)}&token=${encodeURIComponent(token)}`;
+  return sendResendEmail(
+    email,
+    "Reset your NobodyTrader password",
+    `Use this link to choose a new password. It expires in 30 minutes.\n\n${link}\n`,
+  );
+}
+
 async function sendVerificationEmail(email, token) {
-  if (!emailConfigured()) return false;
   const base = process.env.APP_BASE_URL.trim().replace(/\/$/, "");
   const link = `${base}/#verify-email?email=${encodeURIComponent(email)}&token=${encodeURIComponent(token)}`;
-  try {
-    const response = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${process.env.RESEND_API_KEY.trim()}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        from: process.env.EMAIL_FROM.trim(),
-        to: [email],
-        subject: "Verify your NobodyTrader email",
-        text: `Use this link to verify your NobodyTrader email address. It expires in 30 minutes.\n\n${link}\n`,
-      }),
-    });
-    return response.ok;
-  } catch {
-    return false;
-  }
+  return sendResendEmail(
+    email,
+    "Verify your NobodyTrader email",
+    `Use this link to verify your NobodyTrader email address. It expires in 30 minutes.\n\n${link}\n`,
+  );
 }
 
 async function getGoogleJwks() {
@@ -491,6 +501,21 @@ export default async function handler(req, res) {
       const body = await readBody(req);
       const email = String(body.email || "").trim().toLowerCase();
       if (!(await rateLimit(req, "reset", email))) return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
+      const configured = emailConfigured();
+      if (!configured) {
+        return res.status(200).json({
+          ok: true,
+          delivery: "pending",
+          message: "If that account exists, a reset link will be sent when email delivery is configured.",
+        });
+      }
+      if (!isAllowedTestRecipient(email)) {
+        return res.status(200).json({
+          ok: true,
+          delivery: "restricted",
+          message: "Email delivery is limited to the configured test recipient in testing mode.",
+        });
+      }
       const raw = email ? await kv(["GET", `nt:user:${email}`]) : null;
       if (raw) {
         const token = randomBytes(32).toString("base64url");
@@ -498,15 +523,20 @@ export default async function handler(req, res) {
           tokenHash: hashResetToken(token),
           exp: Math.floor(Date.now() / 1000) + 1800,
         }), "EX", 1800]);
-        if (emailConfigured()) await sendResetEmail(email, token);
+        const sendRes = await sendResetEmail(email, token);
+        if (!sendRes.ok) {
+          await kv(["DEL", `nt:reset:${email}`]);
+          return res.status(200).json({
+            ok: true,
+            delivery: "failed",
+            message: "Could not deliver email right now. Please try again later.",
+          });
+        }
       }
-      const configured = emailConfigured();
       return res.status(200).json({
         ok: true,
-        delivery: configured ? "email" : "pending",
-        message: configured
-          ? "If that account exists, a reset link has been sent."
-          : "If that account exists, a reset link will be sent when email delivery is configured.",
+        delivery: "email",
+        message: "If that account exists, a reset link has been sent.",
       });
     }
 
@@ -544,6 +574,21 @@ export default async function handler(req, res) {
       if (!(await rateLimit(req, "verify-resend", email))) {
         return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
       }
+      const configured = emailConfigured();
+      if (!configured) {
+        return res.status(200).json({
+          ok: true,
+          delivery: "pending",
+          message: "If an unverified account exists for this email, a verification link will be sent when email delivery is configured.",
+        });
+      }
+      if (!isAllowedTestRecipient(email)) {
+        return res.status(200).json({
+          ok: true,
+          delivery: "restricted",
+          message: "Email delivery is limited to the configured test recipient in testing mode.",
+        });
+      }
       const raw = await kv(["GET", `nt:user:${email}`]);
       if (raw) {
         const user = JSON.parse(raw);
@@ -553,16 +598,21 @@ export default async function handler(req, res) {
             tokenHash: hashResetToken(token),
             exp: Math.floor(Date.now() / 1000) + 1800,
           }), "EX", 1800]);
-          if (emailConfigured()) await sendVerificationEmail(email, token);
+          const sendRes = await sendVerificationEmail(email, token);
+          if (!sendRes.ok) {
+            await kv(["DEL", `nt:verify:${email}`]);
+            return res.status(200).json({
+              ok: true,
+              delivery: "failed",
+              message: "Could not deliver email right now. Please try again later.",
+            });
+          }
         }
       }
-      const configured = emailConfigured();
       return res.status(200).json({
         ok: true,
-        delivery: configured ? "email" : "pending",
-        message: configured
-          ? "If an unverified account exists for this email, a verification link has been sent."
-          : "If an unverified account exists for this email, a verification link will be sent when email delivery is configured.",
+        delivery: "email",
+        message: "If an unverified account exists for this email, a verification link has been sent.",
       });
     }
 

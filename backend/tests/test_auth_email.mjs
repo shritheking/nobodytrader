@@ -20,6 +20,7 @@ globalThis.fetch = async (url, options = {}) => {
       body: JSON.parse(options.body),
     });
     if (resendMode === "fail") throw new Error("resend down re_test_secret_key");
+    if (resendMode === "reject") return { ok: false, status: 403, json: async () => ({ message: "testing mode rejected" }) };
     return { ok: true, status: 200, json: async () => ({ id: "email_1" }) };
   }
   const command = JSON.parse(options.body);
@@ -112,7 +113,54 @@ const failed = await fetch(`${base}/api/auth/forgot-password`, {
 });
 const failedText = await failed.text();
 assert(failed.status === 200, failedText);
+const failedBody = JSON.parse(failedText);
+assert(failedBody.delivery === "failed", `Expected delivery=failed on network error, got ${failedBody.delivery}`);
 assert(!failedText.includes("re_test_secret_key"), "api key leaked after send failure");
+
+// Resend HTTP 403 rejection must return delivery=failed without leaking tokens/keys
+resendMode = "reject";
+const rejected = await fetch(`${base}/api/auth/resend-verification`, {
+  method: "POST",
+  headers: { "content-type": "application/json", origin: base, host: new URL(base).host },
+  body: JSON.stringify({ email: "reset@example.com" }),
+});
+const rejectedBody = await rejected.json();
+assert(rejected.status === 200 && rejectedBody.delivery === "failed", "Rejected Resend response must report delivery=failed");
+
+// Resend testing mode restriction: onboarding@resend.dev only allows RESEND_TEST_TO
+resendMode = "ok";
+process.env.EMAIL_FROM = "onboarding@resend.dev";
+process.env.RESEND_TEST_TO = "mrnobodytrader40@gmail.com";
+const sentBefore = sent.length;
+const blockedOther = await fetch(`${base}/api/auth/resend-verification`, {
+  method: "POST",
+  headers: { "content-type": "application/json", origin: base, host: new URL(base).host },
+  body: JSON.stringify({ email: "reset@example.com" }),
+});
+const blockedBody = await blockedOther.json();
+assert(blockedOther.status === 200 && blockedBody.delivery === "restricted" && sent.length === sentBefore, "Non-owner recipient must be blocked before calling Resend");
+
+const blockedForgot = await fetch(`${base}/api/auth/forgot-password`, {
+  method: "POST",
+  headers: { "content-type": "application/json", origin: base, host: new URL(base).host },
+  body: JSON.stringify({ email: "reset@example.com" }),
+});
+const blockedForgotBody = await blockedForgot.json();
+assert(blockedForgot.status === 200 && blockedForgotBody.delivery === "restricted" && sent.length === sentBefore, "Forgot password must also enforce RESEND_TEST_TO");
+
+await fetch(`${base}/api/auth/signup`, {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ email: "mrnobodytrader40@gmail.com", name: "Owner", password: "password123" }),
+});
+const allowedVerify = await fetch(`${base}/api/auth/resend-verification`, {
+  method: "POST",
+  headers: { "content-type": "application/json", origin: base, host: new URL(base).host },
+  body: JSON.stringify({ email: "mrnobodytrader40@gmail.com" }),
+});
+const allowedBody = await allowedVerify.json();
+assert(allowedVerify.status === 200 && allowedBody.delivery === "email" && sent.length === sentBefore + 1, "Allowed RESEND_TEST_TO recipient must deliver via Resend");
+assert(!JSON.stringify(allowedBody).includes("token"), "Verification token must never be exposed in response");
 
 delete process.env.RESEND_API_KEY;
 const pending = await fetch(`${base}/api/auth/forgot-password`, {
