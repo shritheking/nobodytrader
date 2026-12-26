@@ -27,6 +27,7 @@ import {
   seatLimitOf,
   CHAT_SEED,
 } from "./_workspace.js";
+import { createMeetSpaceForUser, endMeetConferenceForUser } from "./google-meet.js";
 
 export const config = { api: { bodyParser: false } };
 
@@ -82,6 +83,7 @@ function publicSession(session, seatsTaken) {
     description: session.description || "",
     requiredTier: session.requiredTier || "Free",
     hostUserId: session.hostUserId || "",
+    meetingProvider: session.meetingProvider === "google_meet" ? "google_meet" : "nobody_meet",
     createdAt: session.createdAt || "",
     seatLimit,
     seatsTaken: taken,
@@ -126,9 +128,11 @@ async function seatsTaken(sessionId) {
 }
 
 async function canSeeMeetCode(user, session) {
-  if (!user || !session || !session.meetCode) return false;
+  if (!user || !session) return false;
+  if (session.meetingProvider !== "google_meet" && !session.meetCode) return false;
+  if (session.meetingProvider === "google_meet" && !session.googleMeetUri) return false;
   if (["COMPLETED", "CANCELLED", "ENDED", "EXPIRED"].includes(session.status)) return false;
-  if (kvConfigured()) {
+  if (session.meetCode && kvConfigured()) {
     const rawMeet = await kv(["GET", `nt:meet:${session.meetCode}`]);
     if (rawMeet) {
       try {
@@ -137,7 +141,8 @@ async function canSeeMeetCode(user, session) {
       } catch { /* ignore */ }
     }
   }
-  if (user.role === "admin" || user.role === "mentor") return true;
+  if (user.role === "admin") return true;
+  if (user.role === "mentor" && (!session.hostUserId || session.hostUserId === user.id)) return true;
   if (!kvConfigured()) return false;
   const raw = await kv(["GET", `nt:ws:rsv:${session.id}:${user.id}`]);
   return Boolean(raw);
@@ -145,7 +150,15 @@ async function canSeeMeetCode(user, session) {
 
 async function sessionForUser(session, seatsTaken, user) {
   const item = publicSession(session, seatsTaken);
-  if (session.meetCode && await canSeeMeetCode(user, session)) item.meetCode = session.meetCode;
+  if (await canSeeMeetCode(user, session)) {
+    if (session.meetCode) item.meetCode = session.meetCode;
+    if (session.meetingProvider === "google_meet" && session.googleMeetUri) {
+      item.googleMeetUri = session.googleMeetUri;
+      if (user.role === "admin" || (user.role === "mentor" && session.hostUserId === user.id)) {
+        item.googleMeetSpaceName = session.googleMeetSpaceName || "";
+      }
+    }
+  }
   return item;
 }
 
@@ -191,7 +204,12 @@ export default async function handler(req, res) {
           day: session.day || "",
           timeLabel: session.timeLabel || "",
         });
-        if (session.meetCode && await canSeeMeetCode(user, session)) item.meetCode = session.meetCode;
+        if (await canSeeMeetCode(user, session)) {
+          if (session.meetCode) item.meetCode = session.meetCode;
+          if (session.meetingProvider === "google_meet" && session.googleMeetUri) {
+            item.googleMeetUri = session.googleMeetUri;
+          }
+        }
         reservations.push(item);
       }
       return res.status(200).json({ ok: true, reservations });
@@ -335,6 +353,14 @@ export default async function handler(req, res) {
             }
             session.seatLimit = Math.round(nextLimit);
           }
+          if (body.meetingProvider !== undefined) {
+            const nextProvider = String(body.meetingProvider || "").trim();
+            const curProvider = session.meetingProvider === "google_meet" ? "google_meet" : "nobody_meet";
+            if (nextProvider !== curProvider) {
+              errOut = { status: 422, error: "provider_immutable", message: "Meeting provider cannot be changed after session creation." };
+              return { __abort: true };
+            }
+          }
           if (body.description != null) session.description = String(body.description).slice(0, 2000);
           if (body.instructor != null) session.instructor = String(body.instructor).slice(0, 80);
           if (body.category != null) session.category = String(body.category).slice(0, 40);
@@ -343,6 +369,11 @@ export default async function handler(req, res) {
         if (!updated) return fail(res, 404, "not_found", "Session not found.");
         if (errOut) return fail(res, errOut.status, errOut.error, errOut.message);
         const session = updated;
+        if (session.meetingProvider === "google_meet" && session.googleMeetSpaceName) {
+          if (["CANCELLED", "COMPLETED", "ENDED"].includes(session.status)) {
+            await endMeetConferenceForUser(actor, session.googleMeetSpaceName).catch(() => null);
+          }
+        }
         if (session.meetCode) {
           const rawMeet = await kv(["GET", `nt:meet:${session.meetCode}`]);
           if (rawMeet) {
@@ -422,7 +453,21 @@ export default async function handler(req, res) {
       if (!Number.isFinite(rawLimit) || rawLimit < 1) {
         return fail(res, 422, "invalid_seat_limit", "Seat limit must be at least 1.");
       }
+      const meetingProvider = body.meetingProvider != null ? String(body.meetingProvider).trim() : "nobody_meet";
+      if (!["nobody_meet", "google_meet"].includes(meetingProvider)) {
+        return fail(res, 422, "invalid_provider", "Meeting provider must be nobody_meet or google_meet.");
+      }
       const nextStatus = String(body.status || "UPCOMING").toUpperCase();
+      let googleMeetUri = "";
+      let googleMeetSpaceName = "";
+      if (meetingProvider === "google_meet") {
+        const spaceRes = await createMeetSpaceForUser(actor.id, { accessType: body.googleAccessType });
+        if (!spaceRes.ok) {
+          return fail(res, spaceRes.status || 502, spaceRes.error || "google_meet_error", spaceRes.message || "Could not create Google Meet space.");
+        }
+        googleMeetUri = spaceRes.space.meetingUri;
+        googleMeetSpaceName = spaceRes.space.spaceName;
+      }
       const session = {
         id: `ses-${randomUUID().replace(/-/g, "").slice(0, 10)}`,
         day: String(body.day || "").slice(0, 12),
@@ -438,14 +483,19 @@ export default async function handler(req, res) {
         description: String(body.description || body.agenda || "").slice(0, 2000),
         requiredTier: String(body.requiredTier || "Free").slice(0, 24),
         seatLimit: Math.min(500, Math.round(rawLimit)),
-        meetCode: meetingCode(),
+        meetingProvider,
+        meetCode: meetingProvider === "nobody_meet" ? meetingCode() : "",
+        googleMeetUri,
+        googleMeetSpaceName,
         hostUserId: actor.id || "",
         createdAt: new Date().toISOString(),
       };
       await ensureSeeded();
       await createSessionRecord(session);
-      await ensureMeet(session);
-      if (startTime || session.status === "LIVE" || body.agenda) {
+      if (session.meetCode) {
+        await ensureMeet(session);
+      }
+      if (session.meetCode && (startTime || session.status === "LIVE" || body.agenda)) {
         const rawMeet = await kv(["GET", `nt:meet:${session.meetCode}`]);
         if (rawMeet) {
           try {
@@ -462,7 +512,11 @@ export default async function handler(req, res) {
         id: `${session.id}-${m.id}`, user: m.user, text: m.text, createdAt: new Date().toISOString(),
       })));
       const created = publicSession(session, 0);
-      created.meetCode = session.meetCode;
+      if (session.meetCode) created.meetCode = session.meetCode;
+      if (session.meetingProvider === "google_meet" && session.googleMeetUri) {
+        created.googleMeetUri = session.googleMeetUri;
+        created.googleMeetSpaceName = session.googleMeetSpaceName;
+      }
       return res.status(201).json({ ok: true, session: created });
     }
     return fail(res, 405, "method_not_allowed", "Method not supported.");
