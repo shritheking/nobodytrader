@@ -481,38 +481,62 @@ async function issueAblyToken(user, role) {
   };
 }
 
+function runInBackground(promise) {
+  const p = Promise.resolve(promise).catch(() => {});
+  try {
+    const ctxSym = Symbol.for("@vercel/request-context");
+    const wu = globalThis[ctxSym]?.get?.()?.waitUntil;
+    if (typeof wu === "function") {
+      wu(p);
+      return;
+    }
+  } catch { /* ignore */ }
+}
+
 async function publishAblyEvent(ev) {
   const cfg = parseAblyConfig();
   if (!cfg || !ev || !ev.channel) return false;
   const auth = Buffer.from(cfg.raw, "utf8").toString("base64");
   const chName = encodeURIComponent(ablyChannelName(ev.channel));
-  try {
-    const resp = await fetch(`${cfg.restUrl}/channels/${chName}/messages`, {
-      method: "POST",
-      headers: {
-        Authorization: `Basic ${auth}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        name: String(ev.type || "event"),
-        id: `seq-${ev.seq}`,
-        data: ev,
-      }),
-      signal: AbortSignal.timeout(1500),
-    });
-    return resp.ok;
-  } catch {
-    return false;
+  const payload = JSON.stringify({
+    name: String(ev.type || "event"),
+    id: `seq-${ev.seq}`,
+    data: ev,
+  });
+  const t0 = performance.now();
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const resp = await fetch(`${cfg.restUrl}/channels/${chName}/messages`, {
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${auth}`,
+          "Content-Type": "application/json",
+        },
+        body: payload,
+        signal: AbortSignal.timeout(1200),
+      });
+      if (resp.ok) {
+        const ablyMs = Math.round(performance.now() - t0);
+        if (ablyMs > 400) console.log("[comm:perf]", JSON.stringify({ stage: "ably_publish", type: ev.type, ablyMs }));
+        return true;
+      }
+      if (resp.status >= 400 && resp.status < 500) break;
+    } catch { /* retry once on transient network/timeout */ }
+    if (attempt === 0) await new Promise((r) => setTimeout(r, 250));
   }
+  console.log("[comm:perf]", JSON.stringify({ stage: "ably_publish_failed", type: ev.type, ablyMs: Math.round(performance.now() - t0) }));
+  return false;
 }
 
-async function appendEvent(ev) {
-  const raw = JSON.stringify(ev);
-  await Promise.allSettled([
-    kv(["LPUSH", K_EVENTS, raw]),
-    kv(["LTRIM", K_EVENTS, 0, EVENT_WINDOW - 1]),
-    publishAblyEvent(ev),
-  ]);
+async function appendEvent(ev, opts = {}) {
+  if (!opts.skipRedisEvent) {
+    const raw = JSON.stringify(ev);
+    await Promise.all([
+      kv(["LPUSH", K_EVENTS, raw]),
+      kv(["LTRIM", K_EVENTS, 0, EVENT_WINDOW - 1]),
+    ]);
+  }
+  runInBackground(publishAblyEvent(ev));
 }
 
 function publicMessage(msg) {
@@ -1089,72 +1113,8 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, attachment: meta });
     }
 
-    if (action === "transcribe") {
-      if (!(await checkRateLimit(user.id, "transcribe", 15, 60))) {
-        return res.status(429).json({ ok: false, error: "rate_limited", message: "Too many transcription requests." });
-      }
-      const apiKey = String(process.env.OPENAI_API_KEY || "").trim();
-      if (!apiKey) {
-        return res.status(200).json({
-          ok: true,
-          fallback: true,
-          reason: "transcription_not_configured",
-          transcript: "",
-          translatedText: "",
-        });
-      }
-      const mime = String(body.mime || "audio/webm").split(";")[0].trim().toLowerCase();
-      const b64 = String(body.dataBase64 || "").trim();
-      const targetLang = sanitizeText(body.targetLang || "", 32);
-      if (!AUDIO_MIMES.has(mime) || !b64) {
-        return res.status(400).json({ ok: false, error: "invalid_audio", message: "Valid audio payload is required." });
-      }
-      const buf = Buffer.from(b64, "base64");
-      if (!buf.length || buf.length > 5 * 1024 * 1024 || !hasValidMagicBytes(buf, mime)) {
-        return res.status(400).json({ ok: false, error: "invalid_audio", message: "Audio file is invalid or exceeds 5 MB." });
-      }
-      try {
-        const form = new FormData();
-        form.append("file", new Blob([buf], { type: mime }), "voice.webm");
-        form.append("model", "whisper-1");
-        const tResp = await fetch("https://api.openai.com/v1/audio/transcriptions", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${apiKey}` },
-          body: form,
-          signal: AbortSignal.timeout(15000),
-        });
-        if (!tResp.ok) {
-          return res.status(200).json({ ok: true, fallback: true, reason: "transcription_failed", transcript: "", translatedText: "" });
-        }
-        const tData = await tResp.json();
-        const transcript = sanitizeText(tData.text || "", 1500);
-        let translatedText = "";
-        if (transcript && targetLang && targetLang.toLowerCase() !== "original") {
-          const trResp = await fetch("https://api.openai.com/v1/chat/completions", {
-            method: "POST",
-            headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-            body: JSON.stringify({
-              model: "gpt-4o-mini",
-              temperature: 0.2,
-              messages: [
-                { role: "system", content: `Translate the user's message accurately into ${targetLang}. Return only the translated text.` },
-                { role: "user", content: transcript },
-              ],
-            }),
-            signal: AbortSignal.timeout(10000),
-          });
-          if (trResp.ok) {
-            const trData = await trResp.json();
-            translatedText = sanitizeText(trData?.choices?.[0]?.message?.content || "", 1500);
-          }
-        }
-        return res.status(200).json({ ok: true, fallback: false, transcript, translatedText, targetLang });
-      } catch {
-        return res.status(200).json({ ok: true, fallback: true, reason: "transcription_timeout", transcript: "", translatedText: "" });
-      }
-    }
-
     if (action === "send") {
+      const reqT0 = performance.now();
       if (mute) {
         return res.status(403).json({ ok: false, error: "user_muted", message: mute.reason ? `You are muted: ${mute.reason}` : "You are muted in Community." });
       }
@@ -1165,14 +1125,36 @@ export default async function handler(req, res) {
       if (!canWriteChannel(channelId, role, user.tier)) {
         return res.status(403).json({ ok: false, error: "forbidden", message: `You do not have permission to post in #${channelId}.` });
       }
-      if (!(await checkRateLimit(user.id, "send", 15, 30))) {
-        return res.status(429).json({ ok: false, error: "rate_limited", message: "You are sending messages too quickly. Please wait a moment." });
-      }
       const text = sanitizeText(body.text, MAX_MESSAGE_LEN);
       const attachmentId = sanitizeText(body.attachmentId || "", 80);
+      if (!text && !attachmentId) {
+        return res.status(400).json({ ok: false, error: "empty_message", message: "Message text or attachment cannot be empty." });
+      }
+      const clientMsgId = sanitizeText(body.clientMsgId || "", 64);
+      const replyToId = sanitizeText(body.replyToId || "", 80);
+      const dedupKey = clientMsgId ? `nt:comm:dedup:${user.id}:${clientMsgId}` : "";
+      const hasMentions = text.includes("@");
+
+      const [allowed, existingId, rawAtt, rRaw, membersMap] = await Promise.all([
+        checkRateLimit(user.id, "send", 15, 30),
+        dedupKey ? kv(["GET", dedupKey]) : Promise.resolve(null),
+        attachmentId ? kv(["GET", kAttachment(attachmentId)]) : Promise.resolve(null),
+        replyToId ? kv(["GET", kMsg(replyToId)]) : Promise.resolve(null),
+        hasMentions ? hgetallMap(K_MEMBERS) : Promise.resolve(null),
+      ]);
+
+      if (!allowed) {
+        return res.status(429).json({ ok: false, error: "rate_limited", message: "You are sending messages too quickly. Please wait a moment." });
+      }
+      if (existingId) {
+        const existingRaw = await kv(["GET", kMsg(existingId)]);
+        if (existingRaw) {
+          return res.status(200).json({ ok: true, duplicate: true, message: publicMessage(JSON.parse(existingRaw)) });
+        }
+      }
+
       let attachment = null;
       if (attachmentId) {
-        const rawAtt = await kv(["GET", kAttachment(attachmentId)]);
         if (!rawAtt) {
           return res.status(404).json({ ok: false, error: "attachment_not_found", message: "Uploaded attachment not found." });
         }
@@ -1188,31 +1170,11 @@ export default async function handler(req, res) {
           width: parsedAtt.width || null,
           height: parsedAtt.height || null,
           durationSec: parsedAtt.durationSec || null,
-          transcript: sanitizeText(body.transcript || "", 1500),
-          translatedText: sanitizeText(body.translatedText || "", 1500),
-          targetLang: sanitizeText(body.targetLang || "", 32),
         };
-      }
-      if (!text && !attachment) {
-        return res.status(400).json({ ok: false, error: "empty_message", message: "Message text or attachment cannot be empty." });
-      }
-
-      const clientMsgId = sanitizeText(body.clientMsgId || "", 64);
-      if (clientMsgId) {
-        const dedupKey = `nt:comm:dedup:${user.id}:${clientMsgId}`;
-        const existingId = await kv(["GET", dedupKey]);
-        if (existingId) {
-          const existingRaw = await kv(["GET", kMsg(existingId)]);
-          if (existingRaw) {
-            return res.status(200).json({ ok: true, duplicate: true, message: publicMessage(JSON.parse(existingRaw)) });
-          }
-        }
       }
 
       let replyTo = null;
-      const replyToId = sanitizeText(body.replyToId || "", 80);
       if (replyToId) {
-        const rRaw = await kv(["GET", kMsg(replyToId)]);
         if (!rRaw) {
           return res.status(404).json({ ok: false, error: "reply_not_found", message: "Original message to reply to was not found." });
         }
@@ -1229,11 +1191,17 @@ export default async function handler(req, res) {
         };
       }
 
-      const membersMap = await hgetallMap(K_MEMBERS);
-      const mentions = await extractMentions(text, membersMap);
+      const mentions = membersMap ? await extractMentions(text, membersMap) : [];
       const seq = Number(await kv(["INCR", K_SEQ]));
       const msgId = `cmsg-${randomUUID()}`;
-      const member = await upsertMemberAndPresence(user, role, channelId);
+      const member = {
+        id: user.id,
+        name: String(user.name || "Trader"),
+        handle: String(user.handle || ""),
+        tier: String(user.tier || "Free"),
+        avatarColor: avatarColorFor(user.id || user.name),
+        avatarUrl: String(user.avatarUrl || ""),
+      };
 
       const record = {
         id: msgId,
@@ -1259,6 +1227,8 @@ export default async function handler(req, res) {
         seq,
       };
 
+      const pub = publicMessage(record);
+      const evRaw = JSON.stringify({ seq, type: "message", channel: channelId, messageId: msgId, message: pub });
       const evictedIds = await kv([
         "EVAL",
         PUSH_AND_TRIM_LUA,
@@ -1269,43 +1239,57 @@ export default async function handler(req, res) {
         msgId,
         String(maxChannelIds()),
       ]);
+
       await Promise.all([
         kv(["SET", kChLastSeq(channelId), String(seq)]),
         kv(["HSET", kRead(user.id), channelId, String(seq)]),
-        ...(clientMsgId ? [kv(["SET", `nt:comm:dedup:${user.id}:${clientMsgId}`, msgId, "EX", 60])] : []),
+        kv(["HSET", K_MEMBERS, user.id, JSON.stringify({ ...member, role, roleLabel: displayRoleLabel(role), joinedAt: user.createdAt || new Date().toISOString() })]),
+        kv(["LPUSH", K_EVENTS, evRaw]),
+        kv(["LTRIM", K_EVENTS, 0, EVENT_WINDOW - 1]),
+        ...(dedupKey ? [kv(["SET", dedupKey, msgId, "EX", 60])] : []),
       ]);
+
       if (Array.isArray(evictedIds) && evictedIds.length) {
-        await Promise.all(
-          evictedIds
-            .filter((evId) => evId && evId !== msgId)
-            .map((evId) =>
-              withKvLock(`nt:comm:lock:msg:${evId}`, async () => {
-                await kv(["DEL", kMsg(evId)]);
-              }).catch(() => {}),
-            ),
+        runInBackground(
+          Promise.all(
+            evictedIds
+              .filter((evId) => evId && evId !== msgId)
+              .map((evId) =>
+                withKvLock(`nt:comm:lock:msg:${evId}`, async () => {
+                  await kv(["DEL", kMsg(evId)]);
+                }).catch(() => {}),
+              ),
+          ),
         );
       }
 
-      const pub = publicMessage(record);
-      await appendEvent({ seq, type: "message", channel: channelId, messageId: msgId, message: pub });
-
-      for (const targetUid of mentions) {
-        if (targetUid === user.id) continue;
-        const notif = {
-          id: `mn-${randomUUID().slice(0, 8)}`,
-          messageId: msgId,
-          channel: channelId,
-          fromName: member.name,
-          preview: text.slice(0, 100),
-          createdAt: record.createdAt,
-          read: false,
-        };
-        await withKvLock(`nt:comm:lock:mentions:${targetUid}`, async () => {
-          await kv(["LPUSH", kMentions(targetUid), JSON.stringify(notif)]);
-          await kv(["LTRIM", kMentions(targetUid), 0, 49]);
-        });
+      if (mentions.length) {
+        runInBackground(
+          Promise.all(
+            mentions
+              .filter((targetUid) => targetUid !== user.id)
+              .map((targetUid) => {
+                const notif = {
+                  id: `mn-${randomUUID().slice(0, 8)}`,
+                  messageId: msgId,
+                  channel: channelId,
+                  fromName: member.name,
+                  preview: text.slice(0, 100),
+                  createdAt: record.createdAt,
+                  read: false,
+                };
+                return withKvLock(`nt:comm:lock:mentions:${targetUid}`, async () => {
+                  await kv(["LPUSH", kMentions(targetUid), JSON.stringify(notif)]);
+                  await kv(["LTRIM", kMentions(targetUid), 0, 49]);
+                });
+              }),
+          ),
+        );
       }
 
+      await appendEvent({ seq, type: "message", channel: channelId, messageId: msgId, message: pub }, { skipRedisEvent: true });
+      const totalMs = Math.round(performance.now() - reqT0);
+      res.setHeader("Server-Timing", `total;dur=${totalMs}`);
       return res.status(201).json({ ok: true, seq, message: pub });
     }
 

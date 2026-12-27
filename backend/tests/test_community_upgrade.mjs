@@ -31,6 +31,7 @@ function getList(k) {
   return kvLists.get(k);
 }
 
+let localBlobBaseUrl = "https://blob.public.example";
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (url, options = {}) => {
   const target = String(url);
@@ -42,14 +43,11 @@ globalThis.fetch = async (url, options = {}) => {
     return {
       ok: true,
       status: 200,
-      json: async () => ({ url: `https://blob.public.example/${pathname}`, pathname }),
+      json: async () => ({ url: `${localBlobBaseUrl}/${pathname}`, pathname }),
     };
   }
-  if (target === "https://api.openai.com/v1/audio/transcriptions") {
-    return { ok: true, status: 200, json: async () => ({ text: "NIFTY breaking out above 25000" }) };
-  }
-  if (target === "https://api.openai.com/v1/chat/completions") {
-    return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: "NIFTY 25000 ke upar breakout" } }] }) };
+  if (target === "https://api.ably-fail.example/channels/nt%3Acomm%3Ageneral/messages") {
+    return { ok: false, status: 503, json: async () => ({ error: "ably_down" }) };
   }
 
   if (!target.startsWith("https://kv.example")) {
@@ -240,9 +238,8 @@ await communityHandler(
 );
 assert(off2.body.online === false && off2.body.status === "offline", "Closing last tab did not mark user offline");
 
-// --- 3. Profile photo, attachment validation/authorization, and transcription fallback ---
+// --- 3. Profile photo, image/voice attachment validation/auth, Ably failure resilience ---
 delete process.env.BLOB_READ_WRITE_TOKEN;
-delete process.env.OPENAI_API_KEY;
 
 // Executable payload pretending to be PNG must be rejected (400)
 const pngValid = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]);
@@ -262,25 +259,16 @@ await communityHandler(
 );
 assert(noBlob.statusCode === 503 && noBlob.body.error === "storage_not_configured", "Expected 503 storage_not_configured");
 
-// Missing OPENAI_API_KEY returns fallback: true
-const noAi = makeRes();
-const webmValid = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81, 0x01]);
-await communityHandler(
-  { method: "POST", url: "/api/community?action=transcribe", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { mime: "audio/webm", dataBase64: webmValid.toString("base64"), targetLang: "Hindi" } },
-  noAi,
-);
-assert(noAi.statusCode === 200 && noAi.body.fallback === true, "Expected graceful transcription fallback");
-
-// With BLOB_READ_WRITE_TOKEN + OPENAI_API_KEY mocked: upload & authorization checks
+// With BLOB_READ_WRITE_TOKEN mocked: image + voice upload & authorization checks
 process.env.BLOB_READ_WRITE_TOKEN = "mock-blob-rw-token";
-process.env.OPENAI_API_KEY = "mock-openai-key";
+const webmValid = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81, 0x01]);
 
 const vipAttRes = makeRes();
 await communityHandler(
   { method: "POST", url: "/api/community?action=upload-attachment", headers: { origin: "https://app.example.com", cookie: u2.cookie }, body: { channel: "general", kind: "image", mime: "image/png", dataBase64: pngValid.toString("base64"), width: 800, height: 600 } },
   vipAttRes,
 );
-assert(vipAttRes.statusCode === 200 && vipAttRes.body.attachment?.id, "Mocked attachment upload failed");
+assert(vipAttRes.statusCode === 200 && vipAttRes.body.attachment?.id, "Mocked image upload failed");
 
 // u1 cannot attach u2's attachmentId to a message
 const hijackRes = makeRes();
@@ -290,13 +278,25 @@ await communityHandler(
 );
 assert(hijackRes.statusCode === 403, `Expected 403 on cross-user attachment hijack, got ${hijackRes.statusCode}`);
 
-// Transcribe + translate with mocked OpenAI
-const aiRes = makeRes();
+// Voice upload + send as Community message (no transcription!)
+const voiceUp = makeRes();
 await communityHandler(
-  { method: "POST", url: "/api/community?action=transcribe", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { mime: "audio/webm", dataBase64: webmValid.toString("base64"), targetLang: "Hindi" } },
-  aiRes,
+  { method: "POST", url: "/api/community?action=upload-attachment", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { channel: "general", kind: "voice", mime: "audio/webm", dataBase64: webmValid.toString("base64"), durationSec: 12 } },
+  voiceUp,
 );
-assert(aiRes.statusCode === 200 && aiRes.body.fallback === false && aiRes.body.transcript.includes("NIFTY") && aiRes.body.translatedText.includes("breakout"), "Mocked transcription/translation failed");
+assert(voiceUp.statusCode === 200 && voiceUp.body.attachment?.kind === "voice", "Voice upload failed");
+
+// Ably publishing failure must NOT delay or fail send (Redis persists + poll recovers)
+process.env.ABLY_API_KEY = "testApp.testKey:secret";
+process.env.ABLY_REST_URL = "https://api.ably-fail.example";
+const voiceSend = makeRes();
+await communityHandler(
+  { method: "POST", url: "/api/community?action=send", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { channel: "general", text: "", attachmentId: voiceUp.body.attachment.id } },
+  voiceSend,
+);
+assert(voiceSend.statusCode === 201 && voiceSend.body.message?.attachment?.kind === "voice", "Send with voice failed when Ably REST returned 503");
+delete process.env.ABLY_API_KEY;
+delete process.env.ABLY_REST_URL;
 
 // --- 4. Chrome E2E: Optimistic UI (<50ms), Enter/Shift+Enter, mobile Send, @username click, zero console errors ---
 const root = resolve(process.cwd());
@@ -304,6 +304,12 @@ const html = readFileSync(resolve(root, "pipforge_trading_chart_v7.html"), "utf8
 
 const srv = createServer(async (req, res) => {
   const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+  if (reqUrl.pathname.startsWith("/mock-blob/")) {
+    const key = reqUrl.pathname.replace("/mock-blob/", "");
+    const buf = blobStore.get(key) || Buffer.from([]);
+    res.writeHead(200, { "Content-Type": key.endsWith(".webm") ? "audio/webm" : "image/png" });
+    return res.end(buf);
+  }
   if (reqUrl.pathname.startsWith("/static/")) {
     res.writeHead(200, { "Content-Type": "image/png" });
     return res.end(readFileSync(resolve(root, `public${reqUrl.pathname}`)));
@@ -337,6 +343,13 @@ const srv = createServer(async (req, res) => {
 });
 
 await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+localBlobBaseUrl = `http://127.0.0.1:${srv.address().port}/mock-blob`;
+// Update existing voice message URL in kvStore so Chrome fetches from local mock-blob server
+for (const [k, v] of kvStore.entries()) {
+  if (k.startsWith("nt:comm:msg:") && v.includes("https://blob.public.example/")) {
+    kvStore.set(k, v.replaceAll("https://blob.public.example/", `${localBlobBaseUrl}/`));
+  }
+}
 const pwPath = process.env.PW_CORE_PATH || "playwright";
 const { chromium } = await import(pwPath.endsWith(".mjs") ? pwPath : `file:///${pwPath.replace(/\\/g, "/")}/index.mjs`);
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || undefined, headless: true });
@@ -370,6 +383,25 @@ try {
   const count = await page.evaluate(() => [...document.querySelectorAll("[data-mid]")].filter((el) => el.innerText.includes("Line 1")).length);
   assert(count === 1, `Expected 1 reconciled message, got ${count}`);
 
+  // Verify SVG-only action toolbar (no emoji icons inside .m-acts) and voice audio player rendered
+  const toolbarHasEmoji = await page.evaluate(() => {
+    const acts = [...document.querySelectorAll(".m-acts .m-act")].map((b) => b.textContent.trim()).join("");
+    return /[\u{1F300}-\u{1FAFF}]/u.test(acts);
+  });
+  assert(!toolbarHasEmoji, "Message action toolbar still contains emoji icons");
+  const hasVoiceAudio = await page.evaluate(() => document.querySelectorAll(".m-voice audio").length > 0);
+  assert(hasVoiceAudio, "Voice message audio player did not render");
+
+  // Preserve drafts across channel switch
+  await page.fill("#mi", "saved draft for general");
+  await page.click('[data-ch="setups"]');
+  await page.waitForSelector("#mi");
+  assert((await page.inputValue("#mi")) === "", "Setups channel should start with empty draft");
+  await page.click('[data-ch="general"]');
+  await page.waitForSelector("#mi");
+  assert((await page.inputValue("#mi")) === "saved draft for general", "Draft was lost after switching channels");
+  await page.fill("#mi", "");
+
   // Clicking @username opens member profile modal
   await page.click(".m-handle");
   await page.waitForFunction(() => document.getElementById("mbPop")?.classList.contains("on"), null, { timeout: 2000 });
@@ -378,22 +410,26 @@ try {
   assert(dErrors.length === 0, `Desktop console/page errors: ${dErrors.join(" | ")}`);
   await ctxD.close();
 
-  // Mobile 390x844 test: Send button works & no overflow
-  const ctxM = await browser.newContext({ viewport: { width: 390, height: 844 } });
-  const mPage = await ctxM.newPage();
-  const mErrors = [];
-  mPage.on("pageerror", (e) => mErrors.push(e.message));
-  mPage.on("console", (m) => { if (m.type() === "error") mErrors.push(m.text()); });
+  // Responsive mobile widths: 360px, 390px, 430px (Send button works, zero overflow, zero errors)
+  for (const w of [360, 390, 430]) {
+    const ctxM = await browser.newContext({ viewport: { width: w, height: 844 } });
+    const mPage = await ctxM.newPage();
+    const mErrors = [];
+    mPage.on("pageerror", (e) => mErrors.push(e.message));
+    mPage.on("console", (m) => { if (m.type() === "error") mErrors.push(m.text()); });
 
-  await mPage.goto(`http://127.0.0.1:${srv.address().port}/#community`, { waitUntil: "domcontentloaded" });
-  await mPage.waitForSelector("#mi");
-  await mPage.fill("#mi", "Mobile Send Check");
-  await mPage.click("#csd");
-  await mPage.waitForFunction(() => document.body.innerText.includes("Mobile Send Check"), null, { timeout: 2000 });
-  const overflow = await mPage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
-  assert(!overflow, "Horizontal overflow on mobile #community");
-  assert(mErrors.length === 0, `Mobile console/page errors: ${mErrors.join(" | ")}`);
-  await ctxM.close();
+    await mPage.goto(`http://127.0.0.1:${srv.address().port}/#community`, { waitUntil: "domcontentloaded" });
+    await mPage.waitForSelector("#mi");
+    if (w === 390) {
+      await mPage.fill("#mi", "Mobile Send Check");
+      await mPage.click("#csd");
+      await mPage.waitForFunction(() => document.body.innerText.includes("Mobile Send Check"), null, { timeout: 2000 });
+    }
+    const overflow = await mPage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+    assert(!overflow, `Horizontal overflow on mobile ${w}px #community`);
+    assert(mErrors.length === 0, `Mobile ${w}px console/page errors: ${mErrors.join(" | ")}`);
+    await ctxM.close();
+  }
 } finally {
   await browser.close();
   srv.close();

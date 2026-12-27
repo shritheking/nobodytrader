@@ -447,6 +447,7 @@ try {
     return els[els.length - 1]?.dataset?.mid || "";
   });
   await pageB.hover(`[data-mid="${msgId}"]`);
+  await pageB.click(`[data-mreact-open="${msgId}"]`);
   await pageB.click(`[data-mreact="${msgId}"][data-emoji="👍"]`);
   await pageA.waitForFunction((id) => {
     const btn = document.querySelector(`.m-react[data-mreact="${id}"][data-emoji="👍"] span`);
