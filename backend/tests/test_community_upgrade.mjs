@@ -350,6 +350,20 @@ await communityHandler(
 );
 assert(mediaRange.statusCode === 206 && Buffer.isBuffer(mediaRange.body) && mediaRange.body.length === 4, `Expected 206 partial audio range, got ${mediaRange.statusCode}`);
 
+// u2 sends a 65s voice message in general so Chrome verifies received (LEFT) + sent (RIGHT) voice messages with different durations
+const u2VoiceUp = makeRes();
+await communityHandler(
+  { method: "POST", url: "/api/community?action=upload-attachment", headers: { origin: "https://app.example.com", cookie: u2.cookie }, body: { channel: "general", kind: "voice", mime: "audio/webm", dataBase64: webmValid.toString("base64"), durationSec: 65 } },
+  u2VoiceUp,
+);
+assert(u2VoiceUp.statusCode === 200 && u2VoiceUp.body.attachment?.id, "u2 voice upload failed");
+const u2VoiceSend = makeRes();
+await communityHandler(
+  { method: "POST", url: "/api/community?action=send", headers: { origin: "https://app.example.com", cookie: u2.cookie }, body: { channel: "general", text: "", attachmentId: u2VoiceUp.body.attachment.id } },
+  u2VoiceSend,
+);
+assert(u2VoiceSend.statusCode === 201, "u2 voice send failed");
+
 // Ably publishing failure must NOT delay or fail send (Redis persists + poll recovers)
 process.env.ABLY_API_KEY = "testApp.testKey:secret";
 process.env.ABLY_REST_URL = "https://api.ably-fail.example";
@@ -450,14 +464,80 @@ try {
   const count = await page.evaluate(() => [...document.querySelectorAll("[data-mid]")].filter((el) => el.innerText.includes("Line 1")).length);
   assert(count === 1, `Expected 1 reconciled message, got ${count}`);
 
-  // Verify SVG-only action toolbar (no emoji icons inside .m-acts) and voice audio player rendered
+  // Verify SVG-only action toolbar (no emoji icons inside .m-acts) and custom voice player UI (24-bar waveform, play/pause, seek, multiple durations)
   const toolbarHasEmoji = await page.evaluate(() => {
     const acts = [...document.querySelectorAll(".m-acts .m-act")].map((b) => b.textContent.trim()).join("");
     return /[\u{1F300}-\u{1FAFF}]/u.test(acts);
   });
   assert(!toolbarHasEmoji, "Message action toolbar still contains emoji icons");
-  const hasVoiceAudio = await page.evaluate(() => document.querySelectorAll(".m-voice audio").length > 0);
-  assert(hasVoiceAudio, "Voice message audio player did not render");
+  const voiceCheck = await page.evaluate(() => {
+    const boxes = [...document.querySelectorAll(".m-voice")];
+    const durs = boxes.map((b) => b.querySelector(".m-vdur")?.textContent?.trim());
+    const hasLeftVoice = !!document.querySelector(".m:not(.me) .m-voice .m-vplay");
+    const hasRightVoice = !!document.querySelector(".m.me .m-voice .m-vplay");
+    const barsOk = boxes.every((b) => b.querySelectorAll(".m-vbar").length === 24);
+    const hasAudio = boxes.every((b) => !!b.querySelector("audio"));
+    return { cnt: boxes.length, durs, hasLeftVoice, hasRightVoice, barsOk, hasAudio };
+  });
+  assert(voiceCheck.cnt >= 2 && voiceCheck.hasAudio && voiceCheck.barsOk, `Custom voice player incomplete: ${JSON.stringify(voiceCheck)}`);
+  assert(voiceCheck.hasLeftVoice && voiceCheck.hasRightVoice, `Expected both left & right voice players: ${JSON.stringify(voiceCheck)}`);
+  assert(voiceCheck.durs.includes("0:12") && voiceCheck.durs.includes("1:05"), `Expected multiple voice durations (0:12, 1:05), got ${JSON.stringify(voiceCheck.durs)}`);
+
+  // Verify play/pause + waveform seek updates currentTime & .m-vcur without error
+  await page.click(".m-vplay");
+  const waveBox = await page.locator(".m-vwave").first().boundingBox();
+  assert(waveBox && waveBox.width > 40, "Waveform seek bar missing");
+  await page.mouse.click(waveBox.x + waveBox.width * 0.5, waveBox.y + waveBox.height / 2);
+  const seekedTime = await page.evaluate(() => document.querySelector(".m-voice .m-vcur")?.textContent?.trim());
+  assert(seekedTime && seekedTime !== "0:00", `Waveform seek did not update currentTime (got ${seekedTime})`);
+
+  // Verify left/right chat bubble alignment (my messages right, other users left, neither full-width)
+  const alignCheck = await page.evaluate(() => {
+    const msRect = document.getElementById("ms").getBoundingClientRect();
+    const me = [...document.querySelectorAll(".m.me")].pop()?.getBoundingClientRect();
+    const other = document.querySelector(".m:not(.me)")?.getBoundingClientRect();
+    return {
+      msW: msRect.width,
+      meLeft: me?.left - msRect.left,
+      meRightGap: msRect.right - me?.right,
+      meW: me?.width,
+      otherLeft: other?.left - msRect.left,
+      otherW: other?.width,
+      groupedCount: document.querySelectorAll(".m.m-grp").length,
+    };
+  });
+  assert(alignCheck.meLeft > alignCheck.otherLeft && alignCheck.meW < alignCheck.msW * 0.85, `Sent message not right-aligned/compact: ${JSON.stringify(alignCheck)}`);
+  assert(alignCheck.otherLeft < 40 && alignCheck.otherW < alignCheck.msW * 0.85, `Received message not left-aligned/compact: ${JSON.stringify(alignCheck)}`);
+
+  // Verify compact dark recording bar + separate post-stop audio preview (Cancel & Send)
+  await page.addInitScript(() => {
+    if (!navigator.mediaDevices) navigator.mediaDevices = {};
+    navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [{ stop() {} }] });
+    window.MediaRecorder = class {
+      constructor() { this.mimeType = "audio/webm"; }
+      start() {}
+      stop() {
+        const buf = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81, 0x01]);
+        if (this.ondataavailable) this.ondataavailable({ data: new Blob([buf], { type: "audio/webm" }) });
+        if (this.onstop) this.onstop();
+      }
+    };
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector("#commMicBtn");
+  await page.click("#commMicBtn");
+  await page.waitForSelector(".comm-rec-bar #commRecTimer");
+  await page.click("#commMicStop");
+  await page.waitForSelector("#commPrevPlay");
+  await page.click("#commPrevCancel");
+  await page.waitForFunction(() => !document.getElementById("commPrevAudio"), null, { timeout: 2000 });
+  await page.click("#commMicBtn");
+  await page.waitForSelector("#commMicStop");
+  await page.click("#commMicStop");
+  await page.waitForSelector("#commPrevSend");
+  const voiceCountBeforeSend = await page.evaluate(() => document.querySelectorAll(".m-voice").length);
+  await page.click("#commPrevSend");
+  await page.waitForFunction((n) => document.querySelectorAll(".m-voice").length > n, voiceCountBeforeSend, { timeout: 5000 });
 
   // Preserve drafts across channel switch
   await page.fill("#mi", "saved draft for general");
@@ -512,8 +592,23 @@ try {
       await mPage.waitForFunction(() => document.getElementById("commCtxMenu")?.classList.contains("on"), null, { timeout: 2000 });
       await mPage.click("#commCtxBk");
     }
-    const overflow = await mPage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
-    assert(!overflow, `Horizontal overflow on mobile ${w}px #community`);
+    const mobileLayout = await mPage.evaluate(() => {
+      const ms = document.getElementById("ms").getBoundingClientRect();
+      const me = [...document.querySelectorAll(".m.me")].pop()?.getBoundingClientRect();
+      const other = document.querySelector(".m:not(.me)")?.getBoundingClientRect();
+      const voiceOk = [...document.querySelectorAll(".m-voice")].every((v) => {
+        const vr = v.getBoundingClientRect(), br = v.closest(".m-body").getBoundingClientRect();
+        return vr.right <= br.right + 1 && vr.left >= br.left - 1;
+      });
+      return {
+        overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+        edgesOk: (!me || (me.left > ms.left + 8 && me.right <= window.innerWidth - 6)) && (!other || (other.left >= 6 && other.right < window.innerWidth - 8)),
+        voiceOk,
+        dbg: { w: window.innerWidth, ms: [ms.left, ms.right], me: me && [me.left, me.right], other: other && [other.left, other.right], voices: [...document.querySelectorAll(".m-voice")].map((v) => { const vr = v.getBoundingClientRect(), br = v.closest(".m-body").getBoundingClientRect(); return [vr.left, vr.right, br.left, br.right]; }) },
+      };
+    });
+    assert(!mobileLayout.overflow, `Horizontal overflow on mobile ${w}px #community`);
+    assert(mobileLayout.edgesOk && mobileLayout.voiceOk, `Mobile ${w}px bubble/voice alignment failed: ${JSON.stringify(mobileLayout)}`);
     assert(mErrors.length === 0, `Mobile ${w}px console/page errors: ${mErrors.join(" | ")}`);
     await ctxM.close();
   }
