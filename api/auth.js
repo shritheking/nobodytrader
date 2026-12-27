@@ -11,7 +11,7 @@
 // cookie and returned as a bearer token for non-browser clients.
 // Roles: member by default; admin only for ADMIN_EMAILS allowlist emails.
 
-import { createHmac, pbkdf2Sync, randomBytes, timingSafeEqual, randomUUID, createHash, createPublicKey, createVerify } from "node:crypto";
+import { createHmac, pbkdf2Sync, randomBytes, randomInt, timingSafeEqual, randomUUID, createHash, createPublicKey, createVerify } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { bodyErrorResponse, readBody, requireTrustedOrigin, roleForEmail, withKvLock } from "./_workspace.js";
 
@@ -141,6 +141,9 @@ async function sendResendEmail(email, subject, content) {
   };
   if (content && typeof content === "object" && content.template) {
     payload.template = content.template;
+  } else if (content && typeof content === "object" && (content.html || content.text)) {
+    if (content.html) payload.html = String(content.html);
+    if (content.text) payload.text = String(content.text);
   } else {
     payload.text = String(content || "");
   }
@@ -189,6 +192,84 @@ async function sendVerificationEmail(email, token) {
     "Verify your NobodyTrader email",
     `Use this link to verify your NobodyTrader email address. It expires in 30 minutes.\n\n${link}\n`,
   );
+}
+
+const B32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+function base32Encode(buf) {
+  let bits = 0, value = 0, out = "";
+  for (const byte of buf) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      out += B32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += B32_ALPHABET[(value << (5 - bits)) & 31];
+  return out;
+}
+
+function base32Decode(str) {
+  const clean = String(str || "").toUpperCase().replace(/[^A-Z2-7]/g, "");
+  let bits = 0, value = 0;
+  const bytes = [];
+  for (const ch of clean) {
+    const idx = B32_ALPHABET.indexOf(ch);
+    if (idx < 0) continue;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(bytes);
+}
+
+function totpCodeAt(secretBase32, counter) {
+  const key = base32Decode(secretBase32);
+  const buf = Buffer.alloc(8);
+  let c = BigInt(counter);
+  for (let i = 7; i >= 0; i--) {
+    buf[i] = Number(c & 0xffn);
+    c >>= 8n;
+  }
+  const hmac = createHmac("sha1", key).update(buf).digest();
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const bin = ((hmac[offset] & 0x7f) << 24) | ((hmac[offset + 1] & 0xff) << 16) | ((hmac[offset + 2] & 0xff) << 8) | (hmac[offset + 3] & 0xff);
+  return String(bin % 1000000).padStart(6, "0");
+}
+
+function verifyTotpCode(secretBase32, code) {
+  const clean = String(code || "").replace(/\s+/g, "");
+  if (!/^\d{6}$/.test(clean) || !secretBase32) return false;
+  const step = Math.floor(Date.now() / 30000);
+  const cleanBuf = Buffer.from(clean, "utf8");
+  for (const delta of [-1, 0, 1]) {
+    const expected = Buffer.from(totpCodeAt(secretBase32, step + delta), "utf8");
+    if (timingSafeEqual(cleanBuf, expected)) return true;
+  }
+  return false;
+}
+
+function generateRecoveryCodes(count = 8) {
+  const codes = [];
+  for (let i = 0; i < count; i++) {
+    const raw = randomBytes(4).toString("hex").toUpperCase();
+    codes.push(`${raw.slice(0, 4)}-${raw.slice(4, 8)}`);
+  }
+  return codes;
+}
+
+function hashOtpCode(code) {
+  return createHash("sha256").update(String(code || ""), "utf8").digest("hex");
+}
+
+async function sendOtpEmail(email, code) {
+  const subject = "Your NobodyTrader verification code";
+  const text = `Your NobodyTrader 6-digit verification code is: ${code}\n\nThis code expires in 10 minutes and can only be used once.\nIf you did not request this, you can safely ignore this email.\n`;
+  const html = `<div style="font-family:Inter,system-ui,sans-serif;max-width:480px;margin:0 auto;background:#0a0f1c;color:#f1f5f9;padding:28px;border-radius:14px;border:1px solid #1e293b"><div style="font-size:13px;font-weight:700;letter-spacing:.08em;color:#3b82f6;text-transform:uppercase">Mr Nobody Trader</div><h2 style="margin:10px 0 8px;font-size:20px;color:#fff">Verify your email</h2><p style="margin:0 0 18px;font-size:14px;line-height:1.5;color:#cbd5e1">Enter this 6-digit verification code in NobodyTrader to verify your email address:</p><div style="background:#111827;border:1px solid #2563eb;border-radius:10px;padding:16px;text-align:center;font-size:28px;font-weight:800;letter-spacing:8px;color:#fff">${code}</div><p style="margin:16px 0 0;font-size:12.5px;color:#94a3b8">This code expires in <b>10 minutes</b> and can only be used once.</p></div>`;
+  return sendResendEmail(email, subject, { html, text });
 }
 
 async function getGoogleJwks() {
@@ -339,6 +420,7 @@ function publicUser(user) {
     id: user.id, name: user.name, handle: user.handle || "", email: user.email,
     role: user.role, tier: user.tier || "Free", status: user.status || "active",
     emailVerified: Boolean(user.emailVerified),
+    totpEnabled: Boolean(user.totpEnabled),
     authProviders: Array.isArray(user.authProviders) ? user.authProviders : ["password"],
     online: true, joinedAt: (user.createdAt || "").slice(0, 10),
     avatarInitials: initials, avatarUrl: user.avatarUrl || "",
@@ -515,6 +597,28 @@ export default async function handler(req, res) {
         return fail(res, 401, "invalid_credentials", "Invalid email or password.");
       }
       if (user.status === "suspended") return fail(res, 403, "suspended", "This account is suspended.");
+      if (user.totpEnabled && user.totpSecret) {
+        const totpCode = String(body.totpCode || "").trim();
+        const recCode = String(body.recoveryCode || "").trim().toUpperCase();
+        if (!totpCode && !recCode) {
+          return res.status(403).json({ ok: false, error: "totp_required", totpRequired: true, message: "Enter your 6-digit Google Authenticator code." });
+        }
+        let ok2fa = false;
+        if (totpCode && verifyTotpCode(user.totpSecret, totpCode)) {
+          ok2fa = true;
+        } else if (recCode) {
+          const recHash = hashOtpCode(recCode);
+          const hashes = Array.isArray(user.totpRecoveryHashes) ? user.totpRecoveryHashes : [];
+          const idx = hashes.indexOf(recHash);
+          if (idx >= 0) {
+            hashes.splice(idx, 1);
+            user.totpRecoveryHashes = hashes;
+            await kv(["SET", `nt:user:${email}`, JSON.stringify(user)]);
+            ok2fa = true;
+          }
+        }
+        if (!ok2fa) return fail(res, 401, "invalid_totp", "Invalid authenticator or recovery code.");
+      }
       const expectedRole = roleForEmail(email);
       const needsRehash = passwordNeedsRehash(user.passwordHash);
       if (user.role !== expectedRole || needsRehash) {
@@ -1064,6 +1168,136 @@ export default async function handler(req, res) {
         return fresh;
       });
       return issueSession(res, linkedUser, 200, "", req);
+    }
+
+    if (req.method === "POST" && action === "send-otp") {
+      if (!requireTrustedOrigin(req, res)) return;
+      const body = await readBody(req);
+      const email = String(body.email || "").trim().toLowerCase();
+      if (!EMAIL_RE.test(email)) return fail(res, 422, "invalid_email", "Enter a valid email address.");
+      if (!(await rateLimit(req, "otp-send", email))) {
+        return fail(res, 429, "rate_limited", "Too many verification code requests. Please wait.");
+      }
+      if (await kv(["GET", `nt:otp_cd:${email}`])) {
+        return fail(res, 429, "cooldown", "Please wait 60 seconds before requesting another code.");
+      }
+      if (!emailConfigured()) {
+        return res.status(200).json({ ok: true, delivery: "pending", message: "If an unverified account exists, a verification code will be sent when email is configured." });
+      }
+      if (!isAllowedTestRecipient(email)) {
+        return res.status(200).json({ ok: true, delivery: "restricted", message: "Email delivery is restricted in testing mode." });
+      }
+      const raw = await kv(["GET", `nt:user:${email}`]);
+      if (!raw) {
+        logEmailDelivery("send-otp", "skipped_missing_account");
+      } else {
+        const user = JSON.parse(raw);
+        if (user.status === "suspended") {
+          logEmailDelivery("send-otp", "skipped_suspended");
+        } else if (user.emailVerified === true) {
+          logEmailDelivery("send-otp", "skipped_already_verified");
+        } else {
+          const code = String(randomInt(100000, 1000000));
+          await Promise.all([
+            kv(["SET", `nt:otp:${email}`, JSON.stringify({ codeHash: hashOtpCode(code), exp: Math.floor(Date.now() / 1000) + 600 }), "EX", 600]),
+            kv(["SET", `nt:otp_cd:${email}`, "1", "EX", 60]),
+          ]);
+          const sendRes = await sendOtpEmail(email, code);
+          if (!sendRes.ok) {
+            logEmailDelivery("send-otp", sendRes.reason === "network_error" ? "resend_network_error" : "resend_rejected", sendRes.status);
+            await kv(["DEL", `nt:otp:${email}`]);
+            return res.status(200).json({ ok: true, delivery: "failed", message: "Could not deliver verification code right now." });
+          }
+          logEmailDelivery("send-otp", "resend_accepted", sendRes.status);
+        }
+      }
+      return res.status(200).json({ ok: true, delivery: "email", message: "If an unverified account exists for this email, a 6-digit verification code has been sent." });
+    }
+
+    if (req.method === "POST" && action === "verify-otp") {
+      if (!requireTrustedOrigin(req, res)) return;
+      const body = await readBody(req);
+      const email = String(body.email || "").trim().toLowerCase();
+      const code = String(body.code || "").replace(/\s+/g, "");
+      if (!EMAIL_RE.test(email) || !/^\d{6}$/.test(code)) {
+        return fail(res, 400, "invalid_otp", "Enter a valid email and 6-digit verification code.");
+      }
+      if (!(await rateLimit(req, "otp-verify", email))) {
+        return fail(res, 429, "rate_limited", "Too many verification attempts. Please wait.");
+      }
+      const otpRaw = await kv([
+        "EVAL",
+        "local raw = redis.call('GET', KEYS[1]); if not raw then return false end; local ok, data = pcall(cjson.decode, raw); if (not ok) or data.codeHash ~= ARGV[1] or tonumber(data.exp) <= tonumber(ARGV[2]) then return false end; redis.call('DEL', KEYS[1]); return raw;",
+        "1",
+        `nt:otp:${email}`,
+        hashOtpCode(code),
+        String(Math.floor(Date.now() / 1000)),
+      ]);
+      const userRaw = otpRaw ? await kv(["GET", `nt:user:${email}`]) : null;
+      const user = userRaw ? JSON.parse(userRaw) : null;
+      if (!otpRaw || !user || user.status === "suspended") {
+        return fail(res, 400, "invalid_otp", "This verification code is invalid or has expired.");
+      }
+      if (user.emailVerified === true) {
+        return res.status(200).json({ ok: true, verified: true, message: "Your email is already verified." });
+      }
+      user.emailVerified = true;
+      user.emailVerifiedAt = new Date().toISOString();
+      await kv(["SET", `nt:user:${email}`, JSON.stringify(user)]);
+      return res.status(200).json({ ok: true, verified: true, message: "Your email has been verified." });
+    }
+
+    if (req.method === "POST" && action === "totp-setup") {
+      if (!requireTrustedOrigin(req, res)) return;
+      const me = await currentUser(req);
+      if (!me) return fail(res, 401, "unauthorized", "Please sign in first.");
+      if (!(await rateLimit(req, "totp-setup", me.id))) return fail(res, 429, "rate_limited", "Too many attempts.");
+      const secret = base32Encode(randomBytes(20));
+      await kv(["SET", `nt:totp_pending:${me.id}`, secret, "EX", 600]);
+      const label = encodeURIComponent(`Mr Nobody Trader:${me.email}`);
+      const otpauthUrl = `otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent("Mr Nobody Trader")}&digits=6&period=30`;
+      return res.status(200).json({ ok: true, secret, otpauthUrl });
+    }
+
+    if (req.method === "POST" && action === "totp-enable") {
+      if (!requireTrustedOrigin(req, res)) return;
+      const me = await currentUser(req);
+      if (!me) return fail(res, 401, "unauthorized", "Please sign in first.");
+      if (!(await rateLimit(req, "totp-enable", me.id))) return fail(res, 429, "rate_limited", "Too many attempts.");
+      const body = await readBody(req);
+      const pending = await kv(["GET", `nt:totp_pending:${me.id}`]);
+      if (!pending || !verifyTotpCode(pending, body.code)) {
+        return fail(res, 400, "invalid_totp", "Invalid 6-digit authenticator code.");
+      }
+      const recoveryCodes = generateRecoveryCodes(8);
+      me.totpEnabled = true;
+      me.totpSecret = pending;
+      me.totpRecoveryHashes = recoveryCodes.map((c) => hashOtpCode(c));
+      await Promise.all([
+        kv(["SET", `nt:user:${me.email}`, JSON.stringify(me)]),
+        kv(["DEL", `nt:totp_pending:${me.id}`]),
+      ]);
+      return res.status(200).json({ ok: true, totpEnabled: true, recoveryCodes });
+    }
+
+    if (req.method === "POST" && action === "totp-disable") {
+      if (!requireTrustedOrigin(req, res)) return;
+      const me = await currentUser(req);
+      if (!me) return fail(res, 401, "unauthorized", "Please sign in first.");
+      if (!(await rateLimit(req, "totp-disable", me.id))) return fail(res, 429, "rate_limited", "Too many attempts.");
+      const body = await readBody(req);
+      if (!me.totpEnabled || !me.totpSecret) return res.status(200).json({ ok: true, totpEnabled: false });
+      const totpOk = verifyTotpCode(me.totpSecret, body.code);
+      const recHash = body.recoveryCode ? hashOtpCode(String(body.recoveryCode).trim().toUpperCase()) : "";
+      const recOk = Boolean(recHash && Array.isArray(me.totpRecoveryHashes) && me.totpRecoveryHashes.includes(recHash));
+      if (!totpOk && !recOk) {
+        return fail(res, 401, "invalid_totp", "Enter a valid authenticator or recovery code to disable 2FA.");
+      }
+      me.totpEnabled = false;
+      delete me.totpSecret;
+      delete me.totpRecoveryHashes;
+      await kv(["SET", `nt:user:${me.email}`, JSON.stringify(me)]);
+      return res.status(200).json({ ok: true, totpEnabled: false });
     }
 
     return fail(res, 405, "method_not_allowed", "Method/action not supported.");
