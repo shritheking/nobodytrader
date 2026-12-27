@@ -461,7 +461,7 @@ try {
   await pageB.click(`[data-mreact-open="${msgId}"]`);
   await pageB.click(`[data-mreact="${msgId}"][data-emoji="👍"]`);
   await pageA.waitForFunction((id) => {
-    const btn = document.querySelector(`.m-react[data-mreact="${id}"][data-emoji="👍"] span`);
+    const btn = document.querySelector(`.m-react[data-mreact="${id}"][data-emoji="👍"] span:last-child`);
     return btn && btn.textContent.trim() === "1";
   }, msgId, { timeout: 5000 }).catch(async (err) => {
     const aText = await pageA.evaluate((id) => document.querySelector(`[data-mid="${id}"]`)?.outerHTML || "MISSING_MSG", msgId);

@@ -79,7 +79,7 @@ export const CHANNELS = {
   },
 };
 
-const ALLOWED_EMOJIS = new Set(["👍", "🔥", "🎯", "📈", "📉", "❤️", "👏", "💡"]);
+const ALLOWED_EMOJIS = new Set(["👍", "❤️", "😂", "🔥", "👏", "😮", "😢", "🎯", "📈", "📉", "💡"]);
 const PRESENCE_TTL_MS = 45_000;
 const PRESENCE_IDLE_TTL_MS = 120_000;
 const EVENT_WINDOW = 300;

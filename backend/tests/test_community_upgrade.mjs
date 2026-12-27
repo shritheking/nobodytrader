@@ -630,14 +630,18 @@ try {
   assert((await page.inputValue("#mi")) === "saved draft for general", "Draft was lost after switching channels");
   await page.fill("#mi", "");
 
-  // Clicking @username opens member profile modal
-  await page.click(".m-handle");
-  await page.waitForFunction(() => document.getElementById("mbPop")?.classList.contains("on"), null, { timeout: 2000 });
+  // No @username beside every message; clicking display name opens member profile card showing @username
+  const hdrCheck = await page.evaluate(() => ({
+    otherHasHandle: [...document.querySelectorAll(".m:not(.me) .m-hd")].some((el) => el.textContent.includes("@")),
+    meHasDupName: [...document.querySelectorAll(".m.me .m-hd")].some((el) => el.textContent.includes("Alpha One")),
+    meHasYou: !!document.querySelector(".m.me .m-you"),
+  }));
+  assert(!hdrCheck.otherHasHandle && !hdrCheck.meHasDupName && hdrCheck.meHasYou, `Unexpected message header format: ${JSON.stringify(hdrCheck)}`);
+  await page.click(".m-name-btn");
+  await page.waitForFunction(() => document.getElementById("mbPop")?.classList.contains("on") && document.getElementById("mbPopBody")?.textContent?.includes("@"), null, { timeout: 2000 });
   await page.click("#mbClsBtn");
 
-  // Verify own-message You badge & @handle, plus reply-preview click highlights original message
-  const hasYouBadge = await page.evaluate(() => !!document.querySelector(".m.me .m-you"));
-  assert(hasYouBadge, "Own message missing You badge");
+  // Verify reply-preview click highlights original message
   await page.hover("[data-mid]");
   await page.click("[data-mreply]");
   await page.fill("#mi", "Reply jump target test");
@@ -646,15 +650,16 @@ try {
   await page.click("[data-reply-jump]");
   await page.waitForFunction(() => !!document.querySelector(".m.m-hl"), null, { timeout: 2000 });
 
-  // Desktop contextual menu (⋯ button): SVG-only reactions, visible Close button, and Back button closes sheet without leaving #community
+  // Desktop contextual menu (⋯ button): 8 emoji reactions + SVG action buttons, visible Close button, and Back button closes sheet without leaving #community
   await page.hover("[data-mid]");
   await page.click("[data-mctx]");
   await page.waitForFunction(() => document.getElementById("commCtxMenu")?.classList.contains("on"), null, { timeout: 2000 });
-  const ctxSvgOk = await page.evaluate(() => {
-    const txt = [...document.querySelectorAll("#commCtxMenu .m-act")].map((b) => b.textContent.trim()).join("");
-    return !!document.getElementById("commCtxClose") && !/[\u{1F300}-\u{1FAFF}]/u.test(txt);
+  const ctxOk = await page.evaluate(() => {
+    const reactCnt = document.querySelectorAll("#commCtxMenu [data-ctx-react]").length;
+    const actText = [...document.querySelectorAll("#commCtxMenu .comm-ctx-btn")].map((b) => b.textContent.trim()).join(" ");
+    return !!document.getElementById("commCtxClose") && reactCnt === 8 && !/[\u{1F300}-\u{1FAFF}]/u.test(actText);
   });
-  assert(ctxSvgOk, "Context menu missing close button or still contains emoji icons");
+  assert(ctxOk, "Context menu missing close button, 8 emoji reactions, or SVG action buttons");
   await page.goBack();
   await page.waitForFunction(() => !document.getElementById("commCtxMenu")?.classList.contains("on") && location.hash === "#community", null, { timeout: 2000 }).catch(async (e) => {
     const dbg = await page.evaluate(() => ({ cls: document.getElementById("commCtxMenu")?.className, hash: location.hash, st: history.state, bound: commState._listenersBound }));
