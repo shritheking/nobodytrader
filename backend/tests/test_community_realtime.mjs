@@ -475,6 +475,7 @@ let msgAlice1;
   );
   assert(concurrentResults.every((r) => r.status === 201), "Concurrent cleanup sends failed");
   for (const r of concurrentResults) sentIds.push(r.body.message.id);
+  await new Promise((r) => setTimeout(r, 30));
 
   const retainedIds = kvLists.get("nt:comm:ch:psychology:ids") || [];
   assert(retainedIds.length === 1000, `Expected exactly 1000 retained IDs, got ${retainedIds.length}`);

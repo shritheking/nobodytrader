@@ -918,6 +918,7 @@ async function readFromBlobStorage(blobUrlOrPath, access = "private") {
 }
 
 export default async function handler(req, res) {
+  const reqStart = performance.now();
   cors(res, req);
   if (req.method === "OPTIONS") return res.status(204).end();
   if (!kvConfigured()) return notConfigured(res);
@@ -935,6 +936,7 @@ export default async function handler(req, res) {
     kv(["HGET", K_MEMBERSHIPS, user.id]),
     ensureCommunitySeeded(),
   ]);
+  const authMs = Math.round(performance.now() - reqStart);
   let membership = null;
   if (membershipRaw) {
     try {
@@ -1576,7 +1578,6 @@ export default async function handler(req, res) {
     }
 
     if (action === "send") {
-      const reqT0 = performance.now();
       if (mute) {
         return res.status(403).json({ ok: false, error: "user_muted", message: mute.reason ? `You are muted: ${mute.reason}` : "You are muted in Community." });
       }
@@ -1597,13 +1598,16 @@ export default async function handler(req, res) {
       const dedupKey = clientMsgId ? `nt:comm:dedup:${user.id}:${clientMsgId}` : "";
       const hasMentions = text.includes("@");
 
-      const [allowed, existingId, rawAtt, rRaw, membersMap] = await Promise.all([
+      const preT0 = performance.now();
+      const [allowed, existingId, rawAtt, rRaw, membersMap, seqRaw] = await Promise.all([
         checkRateLimit(user.id, "send", 15, 30),
         dedupKey ? kv(["GET", dedupKey]) : Promise.resolve(null),
         attachmentId ? kv(["GET", kAttachment(attachmentId)]) : Promise.resolve(null),
         replyToId ? kv(["GET", kMsg(replyToId)]) : Promise.resolve(null),
         hasMentions ? hgetallMap(K_MEMBERS) : Promise.resolve(null),
+        kv(["INCR", K_SEQ]),
       ]);
+      const preMs = Math.round(performance.now() - preT0);
 
       if (!allowed) {
         return res.status(429).json({ ok: false, error: "rate_limited", message: "You are sending messages too quickly. Please wait a moment." });
@@ -1655,7 +1659,7 @@ export default async function handler(req, res) {
       }
 
       const mentions = membersMap ? await extractMentions(text, membersMap) : [];
-      const seq = Number(await kv(["INCR", K_SEQ]));
+      const seq = Number(seqRaw || 0);
       const msgId = `cmsg-${randomUUID()}`;
       const member = {
         id: user.id,
@@ -1691,7 +1695,9 @@ export default async function handler(req, res) {
       };
 
       const pub = publicMessage(record);
-      const evRaw = JSON.stringify({ seq, type: "message", channel: channelId, messageId: msgId, message: pub });
+      const evObj = { seq, type: "message", channel: channelId, messageId: msgId, message: pub };
+      const evRaw = JSON.stringify(evObj);
+      const persistT0 = performance.now();
       const evictedIds = await kv([
         "EVAL",
         PUSH_AND_TRIM_LUA,
@@ -1702,15 +1708,27 @@ export default async function handler(req, res) {
         msgId,
         String(maxChannelIds()),
       ]);
+      const persistMs = Math.round(performance.now() - persistT0);
 
+      // Fire Ably publish immediately after durable persistence (never wait for metadata writes)
+      runInBackground(publishAblyEvent(evObj));
+
+      const metaT0 = performance.now();
       await Promise.all([
         kv(["SET", kChLastSeq(channelId), String(seq)]),
-        kv(["HSET", kRead(user.id), channelId, String(seq)]),
-        kv(["HSET", K_MEMBERS, user.id, JSON.stringify({ ...member, role, roleLabel: displayRoleLabel(role), joinedAt: user.createdAt || new Date().toISOString() })]),
         kv(["LPUSH", K_EVENTS, evRaw]),
         kv(["LTRIM", K_EVENTS, 0, EVENT_WINDOW - 1]),
         ...(dedupKey ? [kv(["SET", dedupKey, msgId, "EX", 60])] : []),
       ]);
+      const metaMs = Math.round(performance.now() - metaT0);
+
+      // Non-critical read-cursor and directory profile refresh run in background
+      runInBackground(
+        Promise.all([
+          kv(["HSET", kRead(user.id), channelId, String(seq)]),
+          kv(["HSET", K_MEMBERS, user.id, JSON.stringify({ ...member, role, roleLabel: displayRoleLabel(role), joinedAt: user.createdAt || new Date().toISOString() })]),
+        ]),
+      );
 
       if (Array.isArray(evictedIds) && evictedIds.length) {
         runInBackground(
@@ -1750,9 +1768,12 @@ export default async function handler(req, res) {
         );
       }
 
-      await appendEvent({ seq, type: "message", channel: channelId, messageId: msgId, message: pub }, { skipRedisEvent: true });
-      const totalMs = Math.round(performance.now() - reqT0);
-      res.setHeader("Server-Timing", `total;dur=${totalMs}`);
+      const totalMs = Math.round(performance.now() - reqStart);
+      if (totalMs > 400) {
+        const reqId = sanitizeText(req.headers?.["x-request-id"] || "", 48);
+        console.log("[comm:perf]", JSON.stringify({ stage: "send_slow", reqId, authMs, preMs, persistMs, metaMs, totalMs, hasMentions, hasReply: Boolean(replyToId) }));
+      }
+      res.setHeader("Server-Timing", `auth;dur=${authMs},pre;dur=${preMs},persist;dur=${persistMs},meta;dur=${metaMs},total;dur=${totalMs}`);
       return res.status(201).json({ ok: true, seq, message: pub });
     }
 
