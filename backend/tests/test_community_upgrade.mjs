@@ -329,6 +329,14 @@ await communityHandler(
 );
 assert(avGet.statusCode === 200 && Buffer.isBuffer(avGet.body), `Avatar GET proxy failed: ${avGet.statusCode}`);
 
+// Remove avatar clears avatarUrl cleanly
+const avRem = makeRes();
+await communityHandler(
+  { method: "POST", url: "/api/community?action=remove-avatar", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: {} },
+  avRem,
+);
+assert(avRem.statusCode === 200 && avRem.body.avatarUrl === "", `Remove avatar failed: ${avRem.statusCode}`);
+
 const vipAttRes = makeRes();
 await communityHandler(
   { method: "POST", url: "/api/community?action=upload-attachment", headers: { origin: "https://app.example.com", cookie: u2.cookie }, body: { channel: "signals", kind: "image", mime: "image/png", dataBase64: pngValid.toString("base64"), width: 800, height: 600 } },
@@ -627,16 +635,31 @@ try {
   await page.waitForFunction(() => document.getElementById("mbPop")?.classList.contains("on"), null, { timeout: 2000 });
   await page.click("#mbClsBtn");
 
-  // Desktop contextual menu (⋯ button) opens #commCtxMenu inside viewport
+  // Verify own-message You badge & @handle, plus reply-preview click highlights original message
+  const hasYouBadge = await page.evaluate(() => !!document.querySelector(".m.me .m-you"));
+  assert(hasYouBadge, "Own message missing You badge");
+  await page.hover("[data-mid]");
+  await page.click("[data-mreply]");
+  await page.fill("#mi", "Reply jump target test");
+  await page.click("#csd");
+  await page.waitForFunction(() => document.querySelectorAll("[data-reply-jump]").length > 0, null, { timeout: 3000 });
+  await page.click("[data-reply-jump]");
+  await page.waitForFunction(() => !!document.querySelector(".m.m-hl"), null, { timeout: 2000 });
+
+  // Desktop contextual menu (⋯ button): SVG-only reactions, visible Close button, and Back button closes sheet without leaving #community
   await page.hover("[data-mid]");
   await page.click("[data-mctx]");
   await page.waitForFunction(() => document.getElementById("commCtxMenu")?.classList.contains("on"), null, { timeout: 2000 });
-  const ctxInView = await page.evaluate(() => {
-    const r = document.getElementById("commCtxMenu").getBoundingClientRect();
-    return r.left >= 0 && r.right <= window.innerWidth && r.top >= 0 && r.bottom <= window.innerHeight;
+  const ctxSvgOk = await page.evaluate(() => {
+    const txt = [...document.querySelectorAll("#commCtxMenu .m-act")].map((b) => b.textContent.trim()).join("");
+    return !!document.getElementById("commCtxClose") && !/[\u{1F300}-\u{1FAFF}]/u.test(txt);
   });
-  assert(ctxInView, "Desktop contextual menu overflowed viewport");
-  await page.click("#commCtxBk");
+  assert(ctxSvgOk, "Context menu missing close button or still contains emoji icons");
+  await page.goBack();
+  await page.waitForFunction(() => !document.getElementById("commCtxMenu")?.classList.contains("on") && location.hash === "#community", null, { timeout: 2000 }).catch(async (e) => {
+    const dbg = await page.evaluate(() => ({ cls: document.getElementById("commCtxMenu")?.className, hash: location.hash, st: history.state, bound: commState._listenersBound }));
+    throw new Error(`${e.message} | ${JSON.stringify(dbg)}`);
+  });
 
   assert(dErrors.length === 0, `Desktop console/page errors: ${dErrors.join(" | ")}`);
   await ctxD.close();
@@ -655,15 +678,16 @@ try {
       await mPage.fill("#mi", "Mobile Send Check");
       await mPage.click("#csd");
       await mPage.waitForFunction(() => document.body.innerText.includes("Mobile Send Check"), null, { timeout: 2000 });
-      // Verify 420ms mobile long-press opens #commCtxMenu
+      // Verify 420ms mobile long-press opens #commCtxMenu and browser Back closes sheet without leaving #community
       await mPage.evaluate(() => {
         const el = document.querySelector("[data-mid]");
         const touch = new Touch({ identifier: 1, target: el, clientX: 120, clientY: 200 });
         el.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, touches: [touch] }));
       });
       await mPage.waitForTimeout(480);
-      await mPage.waitForFunction(() => document.getElementById("commCtxMenu")?.classList.contains("on"), null, { timeout: 2000 });
-      await mPage.click("#commCtxBk");
+      await mPage.waitForFunction(() => document.getElementById("commCtxMenu")?.classList.contains("on") && !!document.getElementById("commCtxClose"), null, { timeout: 2000 });
+      await mPage.goBack();
+      await mPage.waitForFunction(() => !document.getElementById("commCtxMenu")?.classList.contains("on") && location.hash === "#community", null, { timeout: 2000 });
 
       // Verify vertical scroll touchmove does NOT trigger swipe-to-reply, while horizontal swipe-right DOES trigger reply!
       await mPage.evaluate(() => {

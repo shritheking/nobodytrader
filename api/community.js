@@ -899,7 +899,7 @@ export default async function handler(req, res) {
     return res.status(200).json({ ok: true, rulesVersion: COMM_RULES_VERSION, membership });
   }
 
-  const membershipExempt = (req.method === "GET" && action === "avatar") || (req.method === "POST" && (action === "join" || action === "upload-avatar"));
+  const membershipExempt = (req.method === "GET" && action === "avatar") || (req.method === "POST" && (action === "join" || action === "upload-avatar" || action === "remove-avatar"));
   if (!membershipExempt && !membership.joined) {
     if (membership.status === "pending") {
       return res.status(403).json({ ok: false, error: "membership_pending", message: "Your Community membership is pending moderator approval.", membership });
@@ -1384,6 +1384,25 @@ export default async function handler(req, res) {
       const tabId = sanitizeText(body.tabId || "default", 48) || "default";
       const st = await removePresenceTab(user.id, tabId);
       return res.status(200).json({ ok: true, ...st });
+    }
+
+    if (action === "remove-avatar") {
+      const rawUser = await kv(["GET", `nt:user:${user.email}`]);
+      if (rawUser) {
+        const rec = JSON.parse(rawUser);
+        delete rec.avatarUrl;
+        delete rec.avatarBlobUrl;
+        delete rec.avatarPathname;
+        delete rec.avatarAccess;
+        await kv(["SET", `nt:user:${user.email}`, JSON.stringify(rec)]);
+      }
+      const mRaw = await kv(["HGET", K_MEMBERS, user.id]);
+      if (mRaw) {
+        const m = JSON.parse(mRaw);
+        m.avatarUrl = "";
+        await kv(["HSET", K_MEMBERS, user.id, JSON.stringify(m)]);
+      }
+      return res.status(200).json({ ok: true, avatarUrl: "" });
     }
 
     if (action === "upload-avatar") {
