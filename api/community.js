@@ -591,9 +591,11 @@ async function publishAblyEvent(ev) {
     data: ev,
   });
   const t0 = performance.now();
+  let lastStatus = null;
+  let lastAblyCode = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      const resp = await fetch(`${cfg.restUrl}/channels/${chName}/messages`, {
+      const resp = await fetch(`${cfg.restUrl}/channels/${chName}/messages?clientType=server`, {
         method: "POST",
         headers: {
           Authorization: `Basic ${auth}`,
@@ -607,11 +609,16 @@ async function publishAblyEvent(ev) {
         if (ablyMs > 400) console.log("[comm:perf]", JSON.stringify({ stage: "ably_publish", type: ev.type, ablyMs }));
         return true;
       }
+      lastStatus = resp.status;
+      try {
+        const errBody = await resp.json();
+        if (errBody && errBody.error && errBody.error.code != null) lastAblyCode = errBody.error.code;
+      } catch { /* ignore */ }
       if (resp.status >= 400 && resp.status < 500) break;
     } catch { /* retry once on transient network/timeout */ }
     if (attempt === 0) await new Promise((r) => setTimeout(r, 250));
   }
-  console.log("[comm:perf]", JSON.stringify({ stage: "ably_publish_failed", type: ev.type, ablyMs: Math.round(performance.now() - t0) }));
+  console.log("[comm:perf]", JSON.stringify({ stage: "ably_publish_failed", type: ev.type, status: lastStatus, ablyCode: lastAblyCode, ablyMs: Math.round(performance.now() - t0) }));
   return false;
 }
 

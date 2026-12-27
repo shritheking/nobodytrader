@@ -665,4 +665,69 @@ if (pwPath && chromePath && existsSync(chromePath)) {
   }
 }
 
+console.log("TEST 12: Ably MAU server identity (?clientType=server) & token capabilities");
+{
+  const prevKey = process.env.ABLY_API_KEY;
+  const prevRest = process.env.ABLY_REST_URL;
+  process.env.ABLY_API_KEY = "testApp.testKey:testSecret123456";
+  process.env.ABLY_REST_URL = "https://mock-ably.local";
+  const ablyCalls = [];
+  const origF = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const s = String(url);
+    if (s.startsWith("https://mock-ably.local")) {
+      const body = init?.body ? JSON.parse(init.body) : {};
+      ablyCalls.push({ url: s, body });
+      if (s.includes("/requestToken")) {
+        return new Response(JSON.stringify({ token: "mock-ably-token", expires: Date.now() + 3600000 }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (s.includes("/messages")) {
+        if (!s.includes("clientType=server")) {
+          return new Response(JSON.stringify({ error: { code: 40169, message: "Missing clientType=server" } }), { status: 401, headers: { "content-type": "application/json" } });
+        }
+        return new Response(JSON.stringify({ channel: "ok" }), { status: 201, headers: { "content-type": "application/json" } });
+      }
+    }
+    return origF(url, init);
+  };
+  try {
+    // Token issuance preserves user clientId and keeps message channels subscribe-only
+    const tokRes = await callApi({ method: "GET", query: { action: "realtime-token" }, cookie: cAlice });
+    assert(tokRes.status === 200 && tokRes.body.ok && tokRes.body.enabled, "realtime-token failed");
+    const reqTokCall = ablyCalls.find((c) => c.url.includes("/requestToken"));
+    assert(reqTokCall && reqTokCall.body.clientId === alice.id, "tokenRequest must retain authenticated user clientId");
+    const cap = JSON.parse(reqTokCall.body.capability || "{}");
+    assert(JSON.stringify(cap["nt:comm:general"]) === JSON.stringify(["subscribe"]), "Message channel must be subscribe-only for browser clients");
+    assert(JSON.stringify(cap["nt:comm:announcements"]) === JSON.stringify(["subscribe"]), "Announcements message channel must be subscribe-only");
+    assert(JSON.stringify(cap["nt:comm:typing:general"]) === JSON.stringify(["subscribe", "publish"]), "Writable typing channel must allow subscribe+publish");
+    assert(JSON.stringify(cap["nt:comm:typing:announcements"]) === JSON.stringify(["subscribe"]), "Read-only typing channel must be subscribe-only for members");
+
+    // Server message publish & typing publish MUST pass ?clientType=server (no 40169)
+    const msgRes = await callApi({
+      method: "POST",
+      query: { action: "send" },
+      cookie: cAlice,
+      body: { channel: "general", text: "MAU server identity test", clientMsgId: "mau-msg-1" },
+    });
+    assert(msgRes.status === 201 && msgRes.body.ok, "send failed");
+    const typRes = await callApi({
+      method: "POST",
+      query: { action: "typing" },
+      cookie: cAlice,
+      body: { channel: "general", typing: true },
+    });
+    assert(typRes.status === 200 && typRes.body.ok, "typing failed");
+    await new Promise((r) => setTimeout(r, 30));
+
+    const msgPub = ablyCalls.find((c) => c.url.includes("/channels/nt%3Acomm%3Ageneral/messages"));
+    const typPub = ablyCalls.find((c) => c.url.includes("/channels/nt%3Acomm%3Atyping%3Ageneral/messages"));
+    assert(msgPub && msgPub.url.includes("clientType=server"), `Message publish missing ?clientType=server: ${msgPub?.url}`);
+    assert(typPub && typPub.url.includes("clientType=server"), `Typing publish missing ?clientType=server: ${typPub?.url}`);
+  } finally {
+    globalThis.fetch = origF;
+    if (prevKey === undefined) delete process.env.ABLY_API_KEY; else process.env.ABLY_API_KEY = prevKey;
+    if (prevRest === undefined) delete process.env.ABLY_REST_URL; else process.env.ABLY_REST_URL = prevRest;
+  }
+}
+
 console.log("COMMUNITY REAL-TIME & SECURITY TESTS PASSED");
