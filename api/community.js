@@ -121,6 +121,57 @@ const kChIds = (ch) => `nt:comm:ch:${ch}:ids`;
 const kChLastSeq = (ch) => `nt:comm:ch:${ch}:last_seq`;
 const kMsg = (id) => `nt:comm:msg:${id}`;
 const kRead = (uid) => `nt:comm:read:${uid}`;
+const kTyping = (channelId) => `nt:comm:typing:${channelId}`;
+const TYPING_TTL_MS = 4500;
+const TYPING_REDIS_EX_SEC = 6;
+
+async function setEphemeralTyping(channelId, user, isTyping) {
+  try {
+    const key = kTyping(channelId);
+    if (!isTyping) {
+      await kv(["HDEL", key, user.id]);
+      return;
+    }
+    const payload = JSON.stringify({
+      userId: user.id,
+      handle: String(user.handle || "").slice(0, 48),
+      name: String(user.name || "Trader").slice(0, 64),
+      expiresAt: Date.now() + TYPING_TTL_MS,
+    });
+    await Promise.all([
+      kv(["HSET", key, user.id, payload]),
+      kv(["EXPIRE", key, String(TYPING_REDIS_EX_SEC)]),
+    ]);
+  } catch { /* typing is ephemeral best-effort */ }
+}
+
+async function getEphemeralTyping(channelId, excludeUserId) {
+  try {
+    const raw = await kv(["HGETALL", kTyping(channelId)]);
+    if (!raw) return [];
+    const now = Date.now();
+    const out = [];
+    const pairs = Array.isArray(raw)
+      ? raw.reduce((acc, v, i, a) => (i % 2 === 0 ? (acc.push([v, a[i + 1]]), acc) : acc), [])
+      : Object.entries(raw);
+    for (const [uid, val] of pairs) {
+      if (!val || uid === excludeUserId) continue;
+      let parsed = null;
+      try { parsed = typeof val === "string" ? JSON.parse(val) : val; } catch { continue; }
+      if (!parsed || !parsed.userId || parsed.userId === excludeUserId) continue;
+      if (Number(parsed.expiresAt || 0) <= now) continue;
+      out.push({
+        userId: String(parsed.userId),
+        handle: String(parsed.handle || ""),
+        name: String(parsed.name || "Trader"),
+        expiresAt: Number(parsed.expiresAt),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
 const kMentions = (uid) => `nt:comm:mentions:${uid}`;
 const kAttachment = (id) => `nt:comm:att:${id}`;
 const kAvatarMeta = (uid) => `nt:comm:avatar:${uid}`;
@@ -1087,8 +1138,9 @@ export default async function handler(req, res) {
       const includeMembers = url.searchParams.get("includeMembers") === "1";
       const tabId = sanitizeText(url.searchParams.get("tabId") || "default", 48) || "default";
       const tabState = url.searchParams.get("state") === "idle" ? "idle" : "online";
-      const [seqRaw] = await Promise.all([
+      const [seqRaw, typing] = await Promise.all([
         kv(["GET", K_SEQ]),
+        getEphemeralTyping(channelId, user.id),
         upsertMemberAndPresence(user, role, channelId, { tabId, state: tabState, skipMemberWrite: true }),
       ]);
       const currentSeq = Number(seqRaw || 0);
@@ -1099,6 +1151,7 @@ export default async function handler(req, res) {
           resyncRequired: false,
           unchanged: true,
           events: [],
+          typing,
           channels: visibleChannelsFor(role, user.tier),
           me: { id: user.id, name: user.name, handle: user.handle, role, roleLabel: displayRoleLabel(role), tier: user.tier || "Free", avatarUrl: user.avatarUrl || "", muted: Boolean(mute) },
         });
@@ -1129,6 +1182,7 @@ export default async function handler(req, res) {
         seq: currentSeq,
         resyncRequired,
         events,
+        typing,
         channels: visibleChannelsFor(role, user.tier),
         me: { id: user.id, name: user.name, handle: user.handle, role, roleLabel: displayRoleLabel(role), tier: user.tier || "Free", muted: Boolean(mute) },
         members,
@@ -1327,15 +1381,19 @@ export default async function handler(req, res) {
       if (!CHANNELS[channelId] || !canWriteChannel(channelId, role, user.tier)) {
         return res.status(403).json({ ok: false, error: "forbidden", message: "Cannot signal typing in this channel." });
       }
-      await publishAblyEvent({
-        seq: Date.now(),
-        type: "typing",
-        channel: channelId,
-        userId: user.id,
-        handle: user.handle || "",
-        name: user.name || "Trader",
-        typing: Boolean(body.typing),
-      });
+      const isTyping = Boolean(body.typing);
+      await Promise.all([
+        setEphemeralTyping(channelId, user, isTyping),
+        publishAblyEvent({
+          seq: Date.now(),
+          type: "typing",
+          channel: channelId,
+          userId: user.id,
+          handle: user.handle || "",
+          name: user.name || "Trader",
+          typing: isTyping,
+        }),
+      ]);
       return res.status(200).json({ ok: true });
     }
     if (action === "mark-read") {
