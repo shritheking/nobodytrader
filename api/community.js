@@ -79,6 +79,7 @@ export const CHANNELS = {
 
 const ALLOWED_EMOJIS = new Set(["👍", "🔥", "🎯", "📈", "📉", "❤️", "👏", "💡"]);
 const PRESENCE_TTL_MS = 45_000;
+const PRESENCE_IDLE_TTL_MS = 120_000;
 const EVENT_WINDOW = 300;
 const DEFAULT_MAX_CHANNEL_IDS = 1000;
 const MAX_MESSAGE_LEN = 2000;
@@ -116,6 +117,7 @@ const kChLastSeq = (ch) => `nt:comm:ch:${ch}:last_seq`;
 const kMsg = (id) => `nt:comm:msg:${id}`;
 const kRead = (uid) => `nt:comm:read:${uid}`;
 const kMentions = (uid) => `nt:comm:mentions:${uid}`;
+const kAttachment = (id) => `nt:comm:att:${id}`;
 
 function sanitizeText(raw, maxLen) {
   return String(raw ?? "")
@@ -220,8 +222,52 @@ async function hgetallMap(key) {
   return out;
 }
 
-async function upsertMemberAndPresence(user, role, channelId) {
+function computePresenceStatus(pres, now = Date.now()) {
+  if (!pres || typeof pres !== "object") return { online: false, status: "offline", channel: null, lastSeen: null };
+  const tabs = pres.tabs && typeof pres.tabs === "object" ? pres.tabs : null;
+  let bestState = "offline";
+  let bestLastSeen = Number(pres.lastSeen || 0);
+  let bestChannel = pres.channel || "general";
+  if (tabs) {
+    let newestOnline = 0;
+    let newestIdle = 0;
+    for (const t of Object.values(tabs)) {
+      if (!t || typeof t !== "object") continue;
+      const ls = Number(t.lastSeen || 0);
+      const age = now - ls;
+      if (age <= PRESENCE_TTL_MS && t.state !== "idle") {
+        if (ls > newestOnline) {
+          newestOnline = ls;
+          bestState = "online";
+          bestChannel = t.channel || bestChannel;
+        }
+      } else if (age <= PRESENCE_IDLE_TTL_MS) {
+        if (ls > newestIdle && bestState !== "online") {
+          newestIdle = ls;
+          bestState = "idle";
+          bestChannel = t.channel || bestChannel;
+        }
+      }
+      if (ls > bestLastSeen) bestLastSeen = ls;
+    }
+  } else {
+    const age = now - bestLastSeen;
+    if (age <= PRESENCE_TTL_MS && pres.state !== "idle") bestState = "online";
+    else if (age <= PRESENCE_IDLE_TTL_MS) bestState = "idle";
+  }
+  return {
+    online: bestState !== "offline",
+    status: bestState,
+    channel: bestState !== "offline" ? bestChannel : null,
+    lastSeen: bestLastSeen || null,
+  };
+}
+
+async function upsertMemberAndPresence(user, role, channelId, opts = {}) {
   const now = Date.now();
+  const safeChannel = CHANNELS[channelId] ? channelId : "general";
+  const tabId = sanitizeText(opts.tabId || "default", 48) || "default";
+  const tabState = opts.state === "idle" ? "idle" : "online";
   const member = {
     id: user.id,
     name: String(user.name || "Trader"),
@@ -230,18 +276,82 @@ async function upsertMemberAndPresence(user, role, channelId) {
     roleLabel: displayRoleLabel(role),
     tier: String(user.tier || "Free"),
     avatarColor: avatarColorFor(user.id || user.name),
+    avatarUrl: String(user.avatarUrl || ""),
     joinedAt: user.createdAt || new Date().toISOString(),
   };
+
+  let existingTabs = {};
+  let prevStatus = "offline";
+  try {
+    const prevRaw = await kv(["HGET", K_PRESENCE, user.id]);
+    if (prevRaw) {
+      const prevPres = JSON.parse(prevRaw);
+      prevStatus = computePresenceStatus(prevPres, now).status;
+      if (prevPres.tabs && typeof prevPres.tabs === "object") {
+        for (const [tid, t] of Object.entries(prevPres.tabs)) {
+          if (t && now - Number(t.lastSeen || 0) <= PRESENCE_IDLE_TTL_MS) {
+            existingTabs[tid] = t;
+          }
+        }
+      }
+    }
+  } catch { /* ignore */ }
+
+  existingTabs[tabId] = { channel: safeChannel, state: tabState, lastSeen: now };
   const presence = {
     userId: user.id,
-    channel: CHANNELS[channelId] ? channelId : "general",
+    channel: safeChannel,
+    state: tabState,
     lastSeen: now,
+    tabs: existingTabs,
   };
-  await Promise.all([
-    kv(["HSET", K_MEMBERS, user.id, JSON.stringify(member)]),
-    kv(["HSET", K_PRESENCE, user.id, JSON.stringify(presence)]),
-  ]);
-  return member;
+  const nextStatus = computePresenceStatus(presence, now).status;
+  const writes = [kv(["HSET", K_PRESENCE, user.id, JSON.stringify(presence)])];
+  if (!opts.skipMemberWrite) {
+    writes.push(kv(["HSET", K_MEMBERS, user.id, JSON.stringify(member)]));
+  }
+  await Promise.all(writes);
+  if (prevStatus !== nextStatus && opts.broadcast !== false) {
+    publishAblyEvent({
+      seq: Date.now(),
+      type: "presence",
+      channel: "general",
+      userId: user.id,
+      status: nextStatus,
+      online: nextStatus !== "offline",
+    }).catch(() => {});
+  }
+  return { ...member, presenceStatus: nextStatus };
+}
+
+async function removePresenceTab(userId, tabId) {
+  const now = Date.now();
+  const safeTab = sanitizeText(tabId || "default", 48) || "default";
+  let prevPres = null;
+  try {
+    const raw = await kv(["HGET", K_PRESENCE, userId]);
+    if (raw) prevPres = JSON.parse(raw);
+  } catch { prevPres = null; }
+  if (!prevPres) return { online: false, status: "offline" };
+  const nextTabs = {};
+  if (prevPres.tabs && typeof prevPres.tabs === "object") {
+    for (const [tid, t] of Object.entries(prevPres.tabs)) {
+      if (tid === safeTab) continue;
+      if (t && now - Number(t.lastSeen || 0) <= PRESENCE_IDLE_TTL_MS) {
+        nextTabs[tid] = t;
+      }
+    }
+  }
+  const hasTabs = Object.keys(nextTabs).length > 0;
+  if (!hasTabs) {
+    await kv(["HDEL", K_PRESENCE, userId]);
+    publishAblyEvent({ seq: Date.now(), type: "presence", channel: "general", userId, status: "offline", online: false }).catch(() => {});
+    return { online: false, status: "offline" };
+  }
+  const nextPres = { ...prevPres, tabs: nextTabs };
+  const st = computePresenceStatus(nextPres, now);
+  await kv(["HSET", K_PRESENCE, userId, JSON.stringify(nextPres)]);
+  return st;
 }
 
 let _commSeedCache = { url: "", ts: 0 };
@@ -398,9 +508,11 @@ async function publishAblyEvent(ev) {
 
 async function appendEvent(ev) {
   const raw = JSON.stringify(ev);
-  await kv(["LPUSH", K_EVENTS, raw]);
-  await kv(["LTRIM", K_EVENTS, 0, EVENT_WINDOW - 1]);
-  await publishAblyEvent(ev);
+  await Promise.allSettled([
+    kv(["LPUSH", K_EVENTS, raw]),
+    kv(["LTRIM", K_EVENTS, 0, EVENT_WINDOW - 1]),
+    publishAblyEvent(ev),
+  ]);
 }
 
 function publicMessage(msg) {
@@ -413,6 +525,7 @@ function publicMessage(msg) {
   }
   return {
     id: msg.id,
+    clientMsgId: msg.clientMsgId || "",
     channel: msg.channel,
     userId: msg.userId,
     authorName: msg.authorName,
@@ -421,7 +534,9 @@ function publicMessage(msg) {
     authorRoleLabel: msg.authorRoleLabel || displayRoleLabel(msg.authorRole),
     authorTier: msg.authorTier || "Free",
     avatarColor: msg.avatarColor || avatarColorFor(msg.userId),
+    authorAvatarUrl: msg.authorAvatarUrl || "",
     text: msg.deletedAt ? "[Message removed]" : msg.text,
+    attachment: msg.deletedAt ? null : (msg.attachment || null),
     replyTo: msg.replyTo || null,
     mentions: Array.isArray(msg.mentions) ? msg.mentions : [],
     reactions: reactionsSummary,
@@ -495,7 +610,7 @@ async function buildDirectory(searchQ = "") {
       if (presenceMap[m.id]) {
         try { pres = JSON.parse(presenceMap[m.id]); } catch { pres = null; }
       }
-      const online = Boolean(pres && now - Number(pres.lastSeen || 0) <= PRESENCE_TTL_MS);
+      const pInfo = computePresenceStatus(pres, now);
       const banned = Boolean(bansMap[m.id]);
       const muted = Boolean(mutesMap[m.id]);
       if (q) {
@@ -510,9 +625,11 @@ async function buildDirectory(searchQ = "") {
         roleLabel: m.roleLabel || displayRoleLabel(m.role),
         tier: m.tier || "Free",
         avatarColor: m.avatarColor || avatarColorFor(m.id),
-        online,
-        channel: online ? (pres?.channel || "general") : null,
-        lastSeen: pres?.lastSeen || null,
+        avatarUrl: m.avatarUrl || "",
+        online: pInfo.online,
+        status: pInfo.status,
+        channel: pInfo.channel,
+        lastSeen: pInfo.lastSeen,
         muted,
         banned,
       });
@@ -567,6 +684,61 @@ function visibleChannelsFor(role, tier) {
     canRead: canReadChannel(ch.id, role, tier),
     canWrite: canWriteChannel(ch.id, role, tier),
   }));
+}
+
+const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
+const AUDIO_MIMES = new Set(["audio/webm", "audio/ogg", "audio/mp4", "audio/mpeg"]);
+
+function hasValidMagicBytes(buf, mime) {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return false;
+  if (mime === "image/png") {
+    return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  }
+  if (mime === "image/jpeg") {
+    return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (mime === "image/webp") {
+    return buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WEBP";
+  }
+  if (mime === "audio/webm") {
+    return buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
+  }
+  if (mime === "audio/ogg") {
+    return buf.subarray(0, 4).toString("ascii") === "OggS";
+  }
+  if (mime === "audio/mp4") {
+    return buf.subarray(4, 8).toString("ascii") === "ftyp";
+  }
+  if (mime === "audio/mpeg") {
+    return (buf[0] === 0x49 && buf[1] === 0x44 && buf[2] === 0x33) || (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0);
+  }
+  return false;
+}
+
+async function uploadToBlobStorage(pathname, buf, contentType) {
+  const token = String(process.env.BLOB_READ_WRITE_TOKEN || "").trim();
+  if (!token) {
+    return { ok: false, error: "storage_not_configured", message: "Object storage (BLOB_READ_WRITE_TOKEN) is not configured." };
+  }
+  const baseUrl = String(process.env.BLOB_API_URL || "https://blob.vercel-storage.com").replace(/\/+$/, "");
+  const resp = await fetch(`${baseUrl}/${pathname.replace(/^\/+/, "")}`, {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": contentType,
+      "x-api-version": "7",
+    },
+    body: buf,
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!resp.ok) {
+    return { ok: false, error: "storage_upload_failed", message: "Failed to store media object." };
+  }
+  const data = await resp.json().catch(() => ({}));
+  if (!data || !data.url) {
+    return { ok: false, error: "storage_upload_failed", message: "Object storage did not return a valid URL." };
+  }
+  return { ok: true, url: data.url, pathname: data.pathname || pathname };
 }
 
 export default async function handler(req, res) {
@@ -674,6 +846,18 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, logs });
     }
 
+    if (action === "attachment") {
+      const attId = sanitizeText(url.searchParams.get("id") || "", 80);
+      if (!attId) return res.status(400).json({ ok: false, error: "missing_id", message: "Attachment ID required." });
+      const rawAtt = await kv(["GET", kAttachment(attId)]);
+      if (!rawAtt) return res.status(404).json({ ok: false, error: "not_found", message: "Attachment not found." });
+      const att = JSON.parse(rawAtt);
+      if (att.channel && !canReadChannel(att.channel, role, user.tier)) {
+        return res.status(403).json({ ok: false, error: "forbidden", message: "No access to this attachment." });
+      }
+      return res.status(200).json({ ok: true, attachment: att });
+    }
+
     if (action === "messages" || action === "state") {
       if (!CHANNELS[channelId]) {
         return res.status(404).json({ ok: false, error: "channel_not_found", message: "Channel does not exist." });
@@ -704,7 +888,7 @@ export default async function handler(req, res) {
         ...(action === "state" ? {
           channels: visibleChannelsFor(role, user.tier),
           members,
-          me: { id: user.id, name: user.name, handle: user.handle, role, roleLabel: displayRoleLabel(role), tier: user.tier || "Free", muted: Boolean(mute) },
+          me: { id: user.id, name: user.name, handle: user.handle, role, roleLabel: displayRoleLabel(role), tier: user.tier || "Free", avatarUrl: user.avatarUrl || "", muted: Boolean(mute) },
         } : {}),
         ...notif,
       });
@@ -717,9 +901,11 @@ export default async function handler(req, res) {
       const rawSince = Number(url.searchParams.get("sinceSeq"));
       const sinceSeq = Number.isFinite(rawSince) ? Math.max(0, Math.floor(rawSince)) : 0;
       const includeMembers = url.searchParams.get("includeMembers") === "1";
+      const tabId = sanitizeText(url.searchParams.get("tabId") || "default", 48) || "default";
+      const tabState = url.searchParams.get("state") === "idle" ? "idle" : "online";
       const [seqRaw] = await Promise.all([
         kv(["GET", K_SEQ]),
-        upsertMemberAndPresence(user, role, channelId),
+        upsertMemberAndPresence(user, role, channelId, { tabId, state: tabState, skipMemberWrite: true }),
       ]);
       const currentSeq = Number(seqRaw || 0);
       if (sinceSeq > 0 && currentSeq === sinceSeq && !includeMembers) {
@@ -730,7 +916,7 @@ export default async function handler(req, res) {
           unchanged: true,
           events: [],
           channels: visibleChannelsFor(role, user.tier),
-          me: { id: user.id, name: user.name, handle: user.handle, role, roleLabel: displayRoleLabel(role), tier: user.tier || "Free", muted: Boolean(mute) },
+          me: { id: user.id, name: user.name, handle: user.handle, role, roleLabel: displayRoleLabel(role), tier: user.tier || "Free", avatarUrl: user.avatarUrl || "", muted: Boolean(mute) },
         });
       }
       if (currentSeq > sinceSeq) {
@@ -804,6 +990,170 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, seq, ...notif });
     }
 
+    if (action === "heartbeat") {
+      const channelId = String(body.channel || "general").trim();
+      const tabId = sanitizeText(body.tabId || "default", 48) || "default";
+      const tabState = body.state === "idle" ? "idle" : "online";
+      const includeMembers = Boolean(body.includeMembers);
+      const [presRes, members] = await Promise.all([
+        upsertMemberAndPresence(user, role, channelId, { tabId, state: tabState, skipMemberWrite: true }),
+        includeMembers ? buildDirectory("") : Promise.resolve(undefined),
+      ]);
+      return res.status(200).json({
+        ok: true,
+        status: presRes.presenceStatus,
+        ...(includeMembers ? { members } : {}),
+      });
+    }
+
+    if (action === "offline") {
+      const tabId = sanitizeText(body.tabId || "default", 48) || "default";
+      const st = await removePresenceTab(user.id, tabId);
+      return res.status(200).json({ ok: true, ...st });
+    }
+
+    if (action === "upload-avatar") {
+      if (!(await checkRateLimit(user.id, "upload_avatar", 10, 60))) {
+        return res.status(429).json({ ok: false, error: "rate_limited", message: "Too many avatar uploads." });
+      }
+      const mime = String(body.mime || "").trim().toLowerCase();
+      const b64 = String(body.dataBase64 || "").trim();
+      if (!IMAGE_MIMES.has(mime) || !b64) {
+        return res.status(400).json({ ok: false, error: "invalid_image", message: "Supported formats: PNG, JPEG, or WebP." });
+      }
+      const buf = Buffer.from(b64, "base64");
+      if (!buf.length || buf.length > 2 * 1024 * 1024) {
+        return res.status(400).json({ ok: false, error: "image_too_large", message: "Profile photo must be under 2 MB." });
+      }
+      if (!hasValidMagicBytes(buf, mime)) {
+        return res.status(400).json({ ok: false, error: "invalid_image_signature", message: "Uploaded file is not a valid image." });
+      }
+      const ext = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg";
+      const stored = await uploadToBlobStorage(`avatars/${user.id}-${randomUUID().slice(0, 8)}.${ext}`, buf, mime);
+      if (!stored.ok) {
+        return res.status(stored.error === "storage_not_configured" ? 503 : 502).json(stored);
+      }
+      user.avatarUrl = stored.url;
+      await Promise.all([
+        kv(["SET", `nt:user:${user.email}`, JSON.stringify(user)]),
+        upsertMemberAndPresence(user, role, "general"),
+      ]);
+      return res.status(200).json({ ok: true, avatarUrl: stored.url });
+    }
+
+    if (action === "upload-attachment") {
+      if (mute) {
+        return res.status(403).json({ ok: false, error: "user_muted", message: "Muted users cannot upload attachments." });
+      }
+      const channelId = String(body.channel || "general").trim();
+      if (!CHANNELS[channelId] || !canWriteChannel(channelId, role, user.tier)) {
+        return res.status(403).json({ ok: false, error: "forbidden", message: "No upload permission in this channel." });
+      }
+      if (!(await checkRateLimit(user.id, "upload_att", 15, 60))) {
+        return res.status(429).json({ ok: false, error: "rate_limited", message: "Too many attachment uploads." });
+      }
+      const kind = body.kind === "voice" ? "voice" : "image";
+      const mime = String(body.mime || "").split(";")[0].trim().toLowerCase();
+      const b64 = String(body.dataBase64 || "").trim();
+      const allowed = kind === "voice" ? AUDIO_MIMES : IMAGE_MIMES;
+      if (!allowed.has(mime) || !b64) {
+        return res.status(400).json({ ok: false, error: "invalid_media", message: `Unsupported ${kind} format.` });
+      }
+      const buf = Buffer.from(b64, "base64");
+      if (!buf.length || buf.length > 5 * 1024 * 1024) {
+        return res.status(400).json({ ok: false, error: "media_too_large", message: "Attachment must be under 5 MB." });
+      }
+      if (!hasValidMagicBytes(buf, mime)) {
+        return res.status(400).json({ ok: false, error: "invalid_media_signature", message: "File contents do not match declared media type." });
+      }
+      const extMap = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "m4a", "audio/mpeg": "mp3" };
+      const attId = `att-${randomUUID().slice(0, 12)}`;
+      const stored = await uploadToBlobStorage(`community/${channelId}/${attId}.${extMap[mime] || "bin"}`, buf, mime);
+      if (!stored.ok) {
+        return res.status(stored.error === "storage_not_configured" ? 503 : 502).json(stored);
+      }
+      const meta = {
+        id: attId,
+        kind,
+        channel: channelId,
+        userId: user.id,
+        mime,
+        size: buf.length,
+        width: Number(body.width || 0) || null,
+        height: Number(body.height || 0) || null,
+        durationSec: Number(body.durationSec || 0) || null,
+        url: stored.url,
+        createdAt: new Date().toISOString(),
+      };
+      await kv(["SET", kAttachment(attId), JSON.stringify(meta), "EX", 86400 * 30]);
+      return res.status(200).json({ ok: true, attachment: meta });
+    }
+
+    if (action === "transcribe") {
+      if (!(await checkRateLimit(user.id, "transcribe", 15, 60))) {
+        return res.status(429).json({ ok: false, error: "rate_limited", message: "Too many transcription requests." });
+      }
+      const apiKey = String(process.env.OPENAI_API_KEY || "").trim();
+      if (!apiKey) {
+        return res.status(200).json({
+          ok: true,
+          fallback: true,
+          reason: "transcription_not_configured",
+          transcript: "",
+          translatedText: "",
+        });
+      }
+      const mime = String(body.mime || "audio/webm").split(";")[0].trim().toLowerCase();
+      const b64 = String(body.dataBase64 || "").trim();
+      const targetLang = sanitizeText(body.targetLang || "", 32);
+      if (!AUDIO_MIMES.has(mime) || !b64) {
+        return res.status(400).json({ ok: false, error: "invalid_audio", message: "Valid audio payload is required." });
+      }
+      const buf = Buffer.from(b64, "base64");
+      if (!buf.length || buf.length > 5 * 1024 * 1024 || !hasValidMagicBytes(buf, mime)) {
+        return res.status(400).json({ ok: false, error: "invalid_audio", message: "Audio file is invalid or exceeds 5 MB." });
+      }
+      try {
+        const form = new FormData();
+        form.append("file", new Blob([buf], { type: mime }), "voice.webm");
+        form.append("model", "whisper-1");
+        const tResp = await fetch("https://api.openai.com/v1/audio/transcriptions", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${apiKey}` },
+          body: form,
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!tResp.ok) {
+          return res.status(200).json({ ok: true, fallback: true, reason: "transcription_failed", transcript: "", translatedText: "" });
+        }
+        const tData = await tResp.json();
+        const transcript = sanitizeText(tData.text || "", 1500);
+        let translatedText = "";
+        if (transcript && targetLang && targetLang.toLowerCase() !== "original") {
+          const trResp = await fetch("https://api.openai.com/v1/chat/completions", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              model: "gpt-4o-mini",
+              temperature: 0.2,
+              messages: [
+                { role: "system", content: `Translate the user's message accurately into ${targetLang}. Return only the translated text.` },
+                { role: "user", content: transcript },
+              ],
+            }),
+            signal: AbortSignal.timeout(10000),
+          });
+          if (trResp.ok) {
+            const trData = await trResp.json();
+            translatedText = sanitizeText(trData?.choices?.[0]?.message?.content || "", 1500);
+          }
+        }
+        return res.status(200).json({ ok: true, fallback: false, transcript, translatedText, targetLang });
+      } catch {
+        return res.status(200).json({ ok: true, fallback: true, reason: "transcription_timeout", transcript: "", translatedText: "" });
+      }
+    }
+
     if (action === "send") {
       if (mute) {
         return res.status(403).json({ ok: false, error: "user_muted", message: mute.reason ? `You are muted: ${mute.reason}` : "You are muted in Community." });
@@ -819,8 +1169,32 @@ export default async function handler(req, res) {
         return res.status(429).json({ ok: false, error: "rate_limited", message: "You are sending messages too quickly. Please wait a moment." });
       }
       const text = sanitizeText(body.text, MAX_MESSAGE_LEN);
-      if (!text) {
-        return res.status(400).json({ ok: false, error: "empty_message", message: "Message text cannot be empty." });
+      const attachmentId = sanitizeText(body.attachmentId || "", 80);
+      let attachment = null;
+      if (attachmentId) {
+        const rawAtt = await kv(["GET", kAttachment(attachmentId)]);
+        if (!rawAtt) {
+          return res.status(404).json({ ok: false, error: "attachment_not_found", message: "Uploaded attachment not found." });
+        }
+        const parsedAtt = JSON.parse(rawAtt);
+        if (parsedAtt.userId !== user.id || parsedAtt.channel !== channelId) {
+          return res.status(403).json({ ok: false, error: "forbidden", message: "Attachment does not belong to this user or channel." });
+        }
+        attachment = {
+          id: parsedAtt.id,
+          kind: parsedAtt.kind,
+          url: parsedAtt.url,
+          mime: parsedAtt.mime,
+          width: parsedAtt.width || null,
+          height: parsedAtt.height || null,
+          durationSec: parsedAtt.durationSec || null,
+          transcript: sanitizeText(body.transcript || "", 1500),
+          translatedText: sanitizeText(body.translatedText || "", 1500),
+          targetLang: sanitizeText(body.targetLang || "", 32),
+        };
+      }
+      if (!text && !attachment) {
+        return res.status(400).json({ ok: false, error: "empty_message", message: "Message text or attachment cannot be empty." });
       }
 
       const clientMsgId = sanitizeText(body.clientMsgId || "", 64);
@@ -849,6 +1223,8 @@ export default async function handler(req, res) {
         replyTo = {
           id: orig.id,
           authorName: orig.authorName,
+          authorHandle: orig.authorHandle || "",
+          authorAvatarUrl: orig.authorAvatarUrl || "",
           text: orig.deletedAt ? "[Message removed]" : String(orig.text || "").slice(0, 140),
         };
       }
@@ -861,6 +1237,7 @@ export default async function handler(req, res) {
 
       const record = {
         id: msgId,
+        clientMsgId,
         channel: channelId,
         userId: user.id,
         authorName: member.name,
@@ -869,7 +1246,9 @@ export default async function handler(req, res) {
         authorRoleLabel: displayRoleLabel(role),
         authorTier: member.tier,
         avatarColor: member.avatarColor,
+        authorAvatarUrl: member.avatarUrl || "",
         text,
+        attachment,
         replyTo,
         mentions,
         reactions: {},
@@ -959,14 +1338,13 @@ export default async function handler(req, res) {
         const seq = Number(await kv(["INCR", K_SEQ]));
         msg.seq = seq;
         await kv(["SET", kMsg(messageId), JSON.stringify(msg)]);
-        const pub = publicMessage(msg);
-        await appendEvent({ seq, type: "reaction", channel: msg.channel, messageId, message: pub });
-        return pub;
+        return publicMessage(msg);
       });
 
       if (!updated) return res.status(404).json({ ok: false, error: "not_found", message: "Message not found." });
       if (updated.__forbidden) return res.status(403).json({ ok: false, error: "forbidden", message: "No access to this channel." });
       if (updated.__deleted) return res.status(400).json({ ok: false, error: "deleted", message: "Cannot react to a deleted message." });
+      await appendEvent({ seq: updated.seq, type: "reaction", channel: updated.channel, messageId, message: updated });
       return res.status(200).json({ ok: true, message: updated });
     }
 
@@ -1057,13 +1435,12 @@ export default async function handler(req, res) {
       msg.editedAt = new Date().toISOString();
       msg.seq = seq;
       await kv(["SET", kMsg(messageId), JSON.stringify(msg)]);
-      const pub = publicMessage(msg);
-      await appendEvent({ seq, type: "edit", channel: msg.channel, messageId, message: pub });
-      return pub;
+      return publicMessage(msg);
     });
     if (!updated) return res.status(404).json({ ok: false, error: "not_found", message: "Message not found." });
     if (updated.__forbidden) return res.status(403).json({ ok: false, error: "forbidden", message: "You can only edit your own messages." });
     if (updated.__deleted) return res.status(400).json({ ok: false, error: "deleted", message: "Deleted messages cannot be edited." });
+    await appendEvent({ seq: updated.seq, type: "edit", channel: updated.channel, messageId, message: updated });
     return res.status(200).json({ ok: true, message: updated });
   }
 
@@ -1078,14 +1455,13 @@ export default async function handler(req, res) {
       const msg = JSON.parse(raw);
       const isAuthor = msg.userId === user.id;
       if (!isAuthor && !isModOrHigher(role)) return { __forbidden: true };
-      if (msg.deletedAt) return publicMessage(msg);
+      if (msg.deletedAt) return { __alreadyDeleted: true, pub: publicMessage(msg) };
       const seq = Number(await kv(["INCR", K_SEQ]));
       msg.deletedAt = new Date().toISOString();
       msg.deletedBy = isAuthor ? user.id : `${role}:${user.id}`;
       msg.seq = seq;
       await kv(["SET", kMsg(messageId), JSON.stringify(msg)]);
       const pub = publicMessage(msg);
-      await appendEvent({ seq, type: "delete", channel: msg.channel, messageId, message: pub });
       if (!isAuthor) {
         await writeAuditLog({
           action: "delete_message",
@@ -1102,6 +1478,8 @@ export default async function handler(req, res) {
     });
     if (!updated) return res.status(404).json({ ok: false, error: "not_found", message: "Message not found." });
     if (updated.__forbidden) return res.status(403).json({ ok: false, error: "forbidden", message: "Permission denied to delete this message." });
+    if (updated.__alreadyDeleted) return res.status(200).json({ ok: true, message: updated.pub });
+    await appendEvent({ seq: updated.seq, type: "delete", channel: updated.channel, messageId, message: updated });
     return res.status(200).json({ ok: true, message: updated });
   }
 

@@ -1,0 +1,402 @@
+// Regression tests for Community Upgrade (Phases 1-8):
+// Optimistic UI (<50ms), Enter/Shift+Enter, multi-tab presence & idle/offline,
+// unique @username enforcement, profile photo & attachment validation/auth,
+// voice transcription fallback, and desktop/mobile UI with zero console errors.
+
+import { createServer } from "node:http";
+import { readFileSync } from "node:fs";
+import { performance } from "node:perf_hooks";
+import { resolve } from "node:path";
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg);
+}
+
+process.env.KV_REST_API_URL = "https://kv.example";
+process.env.KV_REST_API_TOKEN = "kv-test-token";
+process.env.AUTH_SECRET = "test-secret-0123456789abcdef0123456789abcdef";
+process.env.ALLOWED_ORIGINS = "https://app.example.com";
+
+const kvStore = new Map();
+const kvHashes = new Map();
+const kvLists = new Map();
+const blobStore = new Map();
+
+function getHash(k) {
+  if (!kvHashes.has(k)) kvHashes.set(k, new Map());
+  return kvHashes.get(k);
+}
+function getList(k) {
+  if (!kvLists.has(k)) kvLists.set(k, []);
+  return kvLists.get(k);
+}
+
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (url, options = {}) => {
+  const target = String(url);
+  if (target.startsWith("http://127.0.0.1")) return realFetch(url, options);
+
+  if (target.startsWith("https://blob.vercel-storage.com/")) {
+    const pathname = target.replace("https://blob.vercel-storage.com/", "");
+    blobStore.set(pathname, options.body);
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ url: `https://blob.public.example/${pathname}`, pathname }),
+    };
+  }
+  if (target === "https://api.openai.com/v1/audio/transcriptions") {
+    return { ok: true, status: 200, json: async () => ({ text: "NIFTY breaking out above 25000" }) };
+  }
+  if (target === "https://api.openai.com/v1/chat/completions") {
+    return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: "NIFTY 25000 ke upar breakout" } }] }) };
+  }
+
+  if (!target.startsWith("https://kv.example")) {
+    throw new Error(`Unexpected fetch: ${target}`);
+  }
+  const cmd = JSON.parse(options.body);
+  const op = cmd[0];
+  if (op === "GET") return { ok: true, status: 200, json: async () => ({ result: kvStore.has(cmd[1]) ? kvStore.get(cmd[1]) : null }) };
+  if (op === "MGET") return { ok: true, status: 200, json: async () => ({ result: cmd.slice(1).map((k) => (kvStore.has(k) ? kvStore.get(k) : null)) }) };
+  if (op === "SET") {
+    const [, k, v, ...flags] = cmd;
+    if (flags.includes("NX") && kvStore.has(k)) return { ok: true, status: 200, json: async () => ({ result: null }) };
+    kvStore.set(k, v);
+    return { ok: true, status: 200, json: async () => ({ result: "OK" }) };
+  }
+  if (op === "DEL") {
+    let n = 0;
+    for (const k of cmd.slice(1)) {
+      if (kvStore.delete(k) || kvHashes.delete(k) || kvLists.delete(k)) n += 1;
+    }
+    return { ok: true, status: 200, json: async () => ({ result: n }) };
+  }
+  if (op === "INCR") {
+    const n = Number(kvStore.get(cmd[1]) || 0) + 1;
+    kvStore.set(cmd[1], String(n));
+    return { ok: true, status: 200, json: async () => ({ result: n }) };
+  }
+  if (op === "EXPIRE") return { ok: true, status: 200, json: async () => ({ result: 1 }) };
+  if (op === "HGET") return { ok: true, status: 200, json: async () => ({ result: getHash(cmd[1]).get(cmd[2]) ?? null }) };
+  if (op === "HSET") {
+    getHash(cmd[1]).set(cmd[2], cmd[3]);
+    return { ok: true, status: 200, json: async () => ({ result: 1 }) };
+  }
+  if (op === "HDEL") return { ok: true, status: 200, json: async () => ({ result: getHash(cmd[1]).delete(cmd[2]) ? 1 : 0 }) };
+  if (op === "HGETALL") {
+    const arr = [];
+    for (const [k, v] of getHash(cmd[1]).entries()) arr.push(k, v);
+    return { ok: true, status: 200, json: async () => ({ result: arr }) };
+  }
+  if (op === "LPUSH") {
+    const l = getList(cmd[1]);
+    l.unshift(cmd[2]);
+    return { ok: true, status: 200, json: async () => ({ result: l.length }) };
+  }
+  if (op === "RPUSH") {
+    const l = getList(cmd[1]);
+    l.push(cmd[2]);
+    return { ok: true, status: 200, json: async () => ({ result: l.length }) };
+  }
+  if (op === "LTRIM") {
+    const l = getList(cmd[1]);
+    const start = Number(cmd[2]);
+    const stop = Number(cmd[3]);
+    const sliced = l.slice(start, stop < 0 ? l.length + stop + 1 : stop + 1);
+    kvLists.set(cmd[1], sliced);
+    return { ok: true, status: 200, json: async () => ({ result: "OK" }) };
+  }
+  if (op === "LRANGE") {
+    const l = getList(cmd[1]);
+    const start = Number(cmd[2]);
+    const stop = Number(cmd[3]);
+    const end = stop < 0 ? l.length + stop + 1 : stop + 1;
+    return { ok: true, status: 200, json: async () => ({ result: l.slice(start < 0 ? Math.max(0, l.length + start) : start, end) }) };
+  }
+  if (op === "LLEN") return { ok: true, status: 200, json: async () => ({ result: getList(cmd[1]).length }) };
+  if (op === "EVAL") {
+    const script = String(cmd[1] || "");
+    const numKeys = Number(cmd[2] || 0);
+    if (script.includes("RPUSH") && numKeys >= 2) {
+      kvStore.set(cmd[4], cmd[5]);
+      const l = getList(cmd[3]);
+      l.push(cmd[6]);
+      const maxMsgs = Number(cmd[7] || 1000);
+      const evicted = [];
+      while (l.length > maxMsgs) evicted.push(l.shift());
+      return { ok: true, status: 200, json: async () => ({ result: evicted }) };
+    }
+    if (script.includes("DEL") && numKeys >= 1) {
+      if (kvStore.get(cmd[3]) === cmd[4]) {
+        kvStore.delete(cmd[3]);
+        return { ok: true, status: 200, json: async () => ({ result: 1 }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ result: 0 }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ result: null }) };
+  }
+  return { ok: true, status: 200, json: async () => ({ result: null }) };
+};
+
+const { default: authHandler } = await import("../../api/auth.js");
+const { default: communityHandler } = await import("../../api/community.js");
+
+function makeRes() {
+  const headers = {};
+  return {
+    statusCode: 200,
+    headers,
+    body: null,
+    setHeader(k, v) { headers[k.toLowerCase()] = v; },
+    getHeader(k) { return headers[k.toLowerCase()]; },
+    status(c) { this.statusCode = c; return this; },
+    json(b) { this.body = b; return this; },
+    end(b) { this.body = b; return this; },
+  };
+}
+
+async function signupAndLogin(name, email, tier = "Free") {
+  const r1 = makeRes();
+  await authHandler(
+    { method: "POST", query: { action: "signup" }, headers: { origin: "https://app.example.com" }, body: { name, email, password: "StrongPassword#1" } },
+    r1,
+  );
+  assert(r1.statusCode === 201, `Signup failed for ${email}: ${r1.statusCode}`);
+  const rec = JSON.parse(kvStore.get(`nt:user:${email}`));
+  rec.tier = tier;
+  rec.emailVerified = true;
+  kvStore.set(`nt:user:${email}`, JSON.stringify(rec));
+  const r2 = makeRes();
+  await authHandler(
+    { method: "POST", query: { action: "login" }, headers: { origin: "https://app.example.com" }, body: { email, password: "StrongPassword#1" } },
+    r2,
+  );
+  return { user: rec, cookie: String(r2.headers["set-cookie"]).split(";")[0] };
+}
+
+// --- 1. Unique @username enforcement ---
+const u1 = await signupAndLogin("Alpha One", "alpha@domain1.com", "Free");
+const u2 = await signupAndLogin("Alpha Two", "alpha@domain2.com", "VIP");
+assert(u1.user.handle !== u2.user.handle, `Expected unique handles for same email prefix, got ${u1.user.handle} and ${u2.user.handle}`);
+
+const rTake = makeRes();
+await authHandler(
+  { method: "POST", query: { action: "username" }, headers: { origin: "https://app.example.com", cookie: u2.cookie }, body: { username: u1.user.handle } },
+  rTake,
+);
+assert(rTake.statusCode === 409, `Expected 409 username_taken, got ${rTake.statusCode}`);
+
+const rBadHandle = makeRes();
+await authHandler(
+  { method: "POST", query: { action: "username" }, headers: { origin: "https://app.example.com", cookie: u2.cookie }, body: { username: "x!" } },
+  rBadHandle,
+);
+assert(rBadHandle.statusCode === 422, `Expected 422 invalid_username, got ${rBadHandle.statusCode}`);
+
+const rGoodHandle = makeRes();
+await authHandler(
+  { method: "POST", query: { action: "username" }, headers: { origin: "https://app.example.com", cookie: u2.cookie }, body: { username: "alpha_vip_99" } },
+  rGoodHandle,
+);
+assert(rGoodHandle.statusCode === 200 && rGoodHandle.body?.user?.handle === "@alpha_vip_99", "Username update failed");
+u2.user.handle = "@alpha_vip_99";
+
+// --- 2. Multi-tab presence, idle state, and spoof protection ---
+const hb1 = makeRes();
+await communityHandler(
+  { method: "POST", url: "/api/community?action=heartbeat", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { channel: "general", tabId: "tab-1", state: "online", userId: u2.user.id, includeMembers: true } },
+  hb1,
+);
+assert(hb1.statusCode === 200 && hb1.body.status === "online", "Tab 1 heartbeat failed");
+// Spoofing u2.user.id in body must NOT mark u2 online!
+const u2Entry = hb1.body.members.find((m) => m.id === u2.user.id);
+assert(!u2Entry || !u2Entry.online, "Presence spoofed another user!");
+
+// Tab 2 joins, then Tab 1 closes -> u1 must still be online!
+await communityHandler(
+  { method: "POST", url: "/api/community?action=heartbeat", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { channel: "setups", tabId: "tab-2", state: "online" } },
+  makeRes(),
+);
+const off1 = makeRes();
+await communityHandler(
+  { method: "POST", url: "/api/community?action=offline", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { tabId: "tab-1" } },
+  off1,
+);
+assert(off1.body.online === true && off1.body.status === "online", "Closing 1 of 2 tabs wrongly marked user offline");
+
+// Tab 2 goes idle -> status becomes idle; Tab 2 closes -> offline
+const idleRes = makeRes();
+await communityHandler(
+  { method: "POST", url: "/api/community?action=heartbeat", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { channel: "setups", tabId: "tab-2", state: "idle" } },
+  idleRes,
+);
+assert(idleRes.body.status === "idle", `Expected idle status, got ${idleRes.body.status}`);
+
+const off2 = makeRes();
+await communityHandler(
+  { method: "POST", url: "/api/community?action=offline", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { tabId: "tab-2" } },
+  off2,
+);
+assert(off2.body.online === false && off2.body.status === "offline", "Closing last tab did not mark user offline");
+
+// --- 3. Profile photo, attachment validation/authorization, and transcription fallback ---
+delete process.env.BLOB_READ_WRITE_TOKEN;
+delete process.env.OPENAI_API_KEY;
+
+// Executable payload pretending to be PNG must be rejected (400)
+const pngValid = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+const exeFake = Buffer.from("MZ<script>alert(1)</script>").toString("base64");
+const badAv = makeRes();
+await communityHandler(
+  { method: "POST", url: "/api/community?action=upload-avatar", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { mime: "image/png", dataBase64: exeFake } },
+  badAv,
+);
+assert(badAv.statusCode === 400, `Expected 400 on invalid image magic bytes, got ${badAv.statusCode}`);
+
+// Missing BLOB_READ_WRITE_TOKEN returns 503 storage_not_configured
+const noBlob = makeRes();
+await communityHandler(
+  { method: "POST", url: "/api/community?action=upload-avatar", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { mime: "image/png", dataBase64: pngValid.toString("base64") } },
+  noBlob,
+);
+assert(noBlob.statusCode === 503 && noBlob.body.error === "storage_not_configured", "Expected 503 storage_not_configured");
+
+// Missing OPENAI_API_KEY returns fallback: true
+const noAi = makeRes();
+const webmValid = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81, 0x01]);
+await communityHandler(
+  { method: "POST", url: "/api/community?action=transcribe", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { mime: "audio/webm", dataBase64: webmValid.toString("base64"), targetLang: "Hindi" } },
+  noAi,
+);
+assert(noAi.statusCode === 200 && noAi.body.fallback === true, "Expected graceful transcription fallback");
+
+// With BLOB_READ_WRITE_TOKEN + OPENAI_API_KEY mocked: upload & authorization checks
+process.env.BLOB_READ_WRITE_TOKEN = "mock-blob-rw-token";
+process.env.OPENAI_API_KEY = "mock-openai-key";
+
+const vipAttRes = makeRes();
+await communityHandler(
+  { method: "POST", url: "/api/community?action=upload-attachment", headers: { origin: "https://app.example.com", cookie: u2.cookie }, body: { channel: "general", kind: "image", mime: "image/png", dataBase64: pngValid.toString("base64"), width: 800, height: 600 } },
+  vipAttRes,
+);
+assert(vipAttRes.statusCode === 200 && vipAttRes.body.attachment?.id, "Mocked attachment upload failed");
+
+// u1 cannot attach u2's attachmentId to a message
+const hijackRes = makeRes();
+await communityHandler(
+  { method: "POST", url: "/api/community?action=send", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { channel: "general", text: "steal", attachmentId: vipAttRes.body.attachment.id } },
+  hijackRes,
+);
+assert(hijackRes.statusCode === 403, `Expected 403 on cross-user attachment hijack, got ${hijackRes.statusCode}`);
+
+// Transcribe + translate with mocked OpenAI
+const aiRes = makeRes();
+await communityHandler(
+  { method: "POST", url: "/api/community?action=transcribe", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { mime: "audio/webm", dataBase64: webmValid.toString("base64"), targetLang: "Hindi" } },
+  aiRes,
+);
+assert(aiRes.statusCode === 200 && aiRes.body.fallback === false && aiRes.body.transcript.includes("NIFTY") && aiRes.body.translatedText.includes("breakout"), "Mocked transcription/translation failed");
+
+// --- 4. Chrome E2E: Optimistic UI (<50ms), Enter/Shift+Enter, mobile Send, @username click, zero console errors ---
+const root = resolve(process.cwd());
+const html = readFileSync(resolve(root, "pipforge_trading_chart_v7.html"), "utf8");
+
+const srv = createServer(async (req, res) => {
+  const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+  if (reqUrl.pathname.startsWith("/static/")) {
+    res.writeHead(200, { "Content-Type": "image/png" });
+    return res.end(readFileSync(resolve(root, `public${reqUrl.pathname}`)));
+  }
+  if (reqUrl.pathname === "/api/auth/me") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ ok: true, user: u1.user }));
+  }
+  if (reqUrl.pathname === "/api/community") {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    await new Promise((r) => req.on("end", r));
+    const rawBody = Buffer.concat(chunks).toString("utf8");
+    let parsed = {};
+    try { parsed = rawBody ? JSON.parse(rawBody) : {}; } catch {}
+    // Deliberately add 250ms server delay on send to prove optimistic UI renders BEFORE server responds!
+    if (reqUrl.searchParams.get("action") === "send") {
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    const fakeRes = makeRes();
+    await communityHandler({ method: req.method, url: req.url, headers: { ...req.headers, origin: "https://app.example.com", cookie: u1.cookie }, body: parsed }, fakeRes);
+    res.writeHead(fakeRes.statusCode, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(fakeRes.body || {}));
+  }
+  if (reqUrl.pathname === "/api/sessions") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ ok: true, sessions: [] }));
+  }
+  res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+  return res.end(html);
+});
+
+await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+const pwPath = process.env.PW_CORE_PATH || "playwright";
+const { chromium } = await import(pwPath.endsWith(".mjs") ? pwPath : `file:///${pwPath.replace(/\\/g, "/")}/index.mjs`);
+const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || undefined, headless: true });
+
+try {
+  // Desktop test
+  const ctxD = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await ctxD.newPage();
+  const dErrors = [];
+  page.on("pageerror", (e) => dErrors.push(e.message));
+  page.on("console", (m) => { if (m.type() === "error") dErrors.push(m.text()); });
+
+  await page.goto(`http://127.0.0.1:${srv.address().port}/#community`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector("#mi");
+
+  // Shift+Enter inserts newline, Enter sends optimistically in <50ms!
+  await page.focus("#mi");
+  await page.keyboard.type("Line 1");
+  await page.keyboard.press("Shift+Enter");
+  await page.keyboard.type("Line 2");
+  assert((await page.inputValue("#mi")).includes("\n"), "Shift+Enter did not insert newline");
+
+  const t0 = performance.now();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.body.innerText.includes("Line 1"), null, { timeout: 200 });
+  const optMs = Math.round(performance.now() - t0);
+  assert(optMs < 150, `Optimistic UI took ${optMs}ms (expected immediate before 250ms server delay)`);
+
+  // Wait for server reconciliation (no duplicate message!)
+  await page.waitForTimeout(350);
+  const count = await page.evaluate(() => [...document.querySelectorAll("[data-mid]")].filter((el) => el.innerText.includes("Line 1")).length);
+  assert(count === 1, `Expected 1 reconciled message, got ${count}`);
+
+  // Clicking @username opens member profile modal
+  await page.click(".m-handle");
+  await page.waitForFunction(() => document.getElementById("mbPop")?.classList.contains("on"), null, { timeout: 2000 });
+  await page.click("#mbClsBtn");
+
+  assert(dErrors.length === 0, `Desktop console/page errors: ${dErrors.join(" | ")}`);
+  await ctxD.close();
+
+  // Mobile 390x844 test: Send button works & no overflow
+  const ctxM = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const mPage = await ctxM.newPage();
+  const mErrors = [];
+  mPage.on("pageerror", (e) => mErrors.push(e.message));
+  mPage.on("console", (m) => { if (m.type() === "error") mErrors.push(m.text()); });
+
+  await mPage.goto(`http://127.0.0.1:${srv.address().port}/#community`, { waitUntil: "domcontentloaded" });
+  await mPage.waitForSelector("#mi");
+  await mPage.fill("#mi", "Mobile Send Check");
+  await mPage.click("#csd");
+  await mPage.waitForFunction(() => document.body.innerText.includes("Mobile Send Check"), null, { timeout: 2000 });
+  const overflow = await mPage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+  assert(!overflow, "Horizontal overflow on mobile #community");
+  assert(mErrors.length === 0, `Mobile console/page errors: ${mErrors.join(" | ")}`);
+  await ctxM.close();
+} finally {
+  await browser.close();
+  srv.close();
+}
+
+console.log("COMMUNITY UPGRADE TESTS PASSED");

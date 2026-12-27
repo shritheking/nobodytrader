@@ -306,6 +306,33 @@ function parseToken(token) {
   }
 }
 
+const HANDLE_RE = /^[a-z0-9_]{3,24}$/;
+
+function normalizeHandleCore(raw) {
+  let core = String(raw || "")
+    .trim()
+    .replace(/^@+/, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  if (core.length < 3) core = (core + "_trader").slice(0, 12);
+  return core.slice(0, 24);
+}
+
+async function claimUniqueHandle(baseRaw, userId) {
+  const base = normalizeHandleCore(baseRaw).slice(0, 18);
+  for (let i = 0; i < 6; i += 1) {
+    const candidate = i === 0 ? base : `${base}_${i === 1 ? Math.floor(10 + Math.random() * 89) : randomUUID().slice(0, 4)}`;
+    const claimed = await kv(["SET", `nt:handle:${candidate}`, userId, "NX"]);
+    if (claimed) return `@${candidate}`;
+    const owner = await kv(["GET", `nt:handle:${candidate}`]);
+    if (owner === userId) return `@${candidate}`;
+  }
+  const fallback = `trader_${randomUUID().replace(/-/g, "").slice(0, 8)}`;
+  await kv(["SET", `nt:handle:${fallback}`, userId]);
+  return `@${fallback}`;
+}
+
 function publicUser(user) {
   const initials = user.name.split(/\s+/).slice(0, 2).map((p) => p[0]).join("").toUpperCase() || "NT";
   return {
@@ -314,7 +341,8 @@ function publicUser(user) {
     emailVerified: Boolean(user.emailVerified),
     authProviders: Array.isArray(user.authProviders) ? user.authProviders : ["password"],
     online: true, joinedAt: (user.createdAt || "").slice(0, 10),
-    avatarInitials: initials, bio: "", specialty: "", country: "India",
+    avatarInitials: initials, avatarUrl: user.avatarUrl || "",
+    bio: "", specialty: "", country: "India",
     preferredLanguage: "English", experience: "",
   };
 }
@@ -450,10 +478,12 @@ export default async function handler(req, res) {
       if (name.length < 2 || name.length > 80) return fail(res, 422, "invalid_name", "Enter your name (2-80 characters).");
       if (password.length < 8 || password.length > 72) return fail(res, 422, "weak_password", "Password must be 8 to 72 characters.");
       if (!(await rateLimit(req, "signup", email))) return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
+      const userId = `usr-${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+      const uniqueHandle = await claimUniqueHandle(body.username || email.split("@")[0], userId);
       const user = {
-        id: `usr-${randomUUID().replace(/-/g, "").slice(0, 16)}`,
+        id: userId,
         email, name,
-        handle: "@" + email.split("@")[0].replace(/[^a-z0-9_]+/g, "_"),
+        handle: uniqueHandle,
         role: roleForEmail(email), tier: "Free", status: "active",
         emailVerified: false, authProviders: ["password"],
         passwordHash: hashPassword(password), tokenVersion: 1,
@@ -461,7 +491,11 @@ export default async function handler(req, res) {
       };
       // NX guards the duplicate race between the check above and this write.
       const created = await kv(["SET", `nt:user:${email}`, JSON.stringify(user), "NX"]);
-      if (!created) return fail(res, 409, "email_exists", "An account with this email already exists. Please sign in.");
+      if (!created) {
+        const cleanH = uniqueHandle.replace(/^@/, "");
+        if ((await kv(["GET", `nt:handle:${cleanH}`])) === userId) await kv(["DEL", `nt:handle:${cleanH}`]);
+        return fail(res, 409, "email_exists", "An account with this email already exists. Please sign in.");
+      }
       return issueSession(res, user, 201, "", req);
     }
 
@@ -495,6 +529,38 @@ export default async function handler(req, res) {
       const user = await currentUser(req);
       if (!user) return fail(res, 401, "unauthorized", "Please sign in to continue.");
       return res.status(200).json({ ok: true, user: publicUser(user) });
+    }
+
+    if (req.method === "POST" && action === "username") {
+      const me = await currentUser(req);
+      if (!me) return fail(res, 401, "unauthorized", "Sign in to update your username.");
+      if (!(await rateLimit(req, "username", me.id))) {
+        return fail(res, 429, "rate_limited", "Too many username updates. Please wait a minute.");
+      }
+      const body = await readBody(req);
+      const rawCore = String(body.username || "").trim().replace(/^@+/, "").toLowerCase();
+      if (!HANDLE_RE.test(rawCore)) {
+        return fail(res, 422, "invalid_username", "Username must be 3-24 characters using lowercase letters, numbers, or underscores.");
+      }
+      const nextHandle = `@${rawCore}`;
+      if (me.handle === nextHandle) {
+        return res.status(200).json({ ok: true, user: publicUser(me) });
+      }
+      const claimed = await kv(["SET", `nt:handle:${rawCore}`, me.id, "NX"]);
+      if (!claimed) {
+        const existingOwner = await kv(["GET", `nt:handle:${rawCore}`]);
+        if (existingOwner !== me.id) {
+          return fail(res, 409, "username_taken", "That @username is already taken. Choose another one.");
+        }
+      }
+      const prevCore = String(me.handle || "").replace(/^@+/, "").toLowerCase();
+      me.handle = nextHandle;
+      await kv(["SET", `nt:user:${me.email}`, JSON.stringify(me)]);
+      if (prevCore && prevCore !== rawCore) {
+        const prevOwner = await kv(["GET", `nt:handle:${prevCore}`]);
+        if (prevOwner === me.id) await kv(["DEL", `nt:handle:${prevCore}`]);
+      }
+      return res.status(200).json({ ok: true, user: publicUser(me) });
     }
 
     if (req.method === "POST" && action === "logout") {
@@ -866,11 +932,13 @@ export default async function handler(req, res) {
 
       const existingByEmailRaw = await kv(["GET", `nt:user:${gUser.email}`]);
       if (!existingByEmailRaw) {
+        const gUserId = `usr-${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+        const gHandle = await claimUniqueHandle(gUser.email.split("@")[0], gUserId);
         const newUser = {
-          id: `usr-${randomUUID().replace(/-/g, "").slice(0, 16)}`,
+          id: gUserId,
           email: gUser.email,
           name: gUser.name,
-          handle: "@" + gUser.email.split("@")[0].replace(/[^a-z0-9_]+/g, "_"),
+          handle: gHandle,
           role: roleForEmail(gUser.email),
           tier: "Free",
           status: "active",
