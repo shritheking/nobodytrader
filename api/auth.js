@@ -450,9 +450,6 @@ export default async function handler(req, res) {
       if (name.length < 2 || name.length > 80) return fail(res, 422, "invalid_name", "Enter your name (2-80 characters).");
       if (password.length < 8 || password.length > 72) return fail(res, 422, "weak_password", "Password must be 8 to 72 characters.");
       if (!(await rateLimit(req, "signup", email))) return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
-      if (await kv(["GET", `nt:user:${email}`])) {
-        return fail(res, 409, "email_exists", "An account with this email already exists. Please sign in.");
-      }
       const user = {
         id: `usr-${randomUUID().replace(/-/g, "").slice(0, 16)}`,
         email, name,
@@ -471,8 +468,11 @@ export default async function handler(req, res) {
     if (req.method === "POST" && action === "login") {
       const body = await readBody(req);
       const email = String(body.email || "").trim().toLowerCase();
-      if (!(await rateLimit(req, "login", email))) return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
-      const raw = await kv(["GET", `nt:user:${email}`]);
+      const [allowed, raw] = await Promise.all([
+        rateLimit(req, "login", email),
+        email ? kv(["GET", `nt:user:${email}`]) : Promise.resolve(null),
+      ]);
+      if (!allowed) return fail(res, 429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.");
       const user = raw ? JSON.parse(raw) : null;
       if (user && !user.passwordHash && user.googleSub) {
         return fail(res, 401, "google_account_only", "This account uses Google Sign-In. Click Continue with Google to sign in.");
@@ -481,9 +481,13 @@ export default async function handler(req, res) {
         return fail(res, 401, "invalid_credentials", "Invalid email or password.");
       }
       if (user.status === "suspended") return fail(res, 403, "suspended", "This account is suspended.");
-      user.role = roleForEmail(email);
-      if (passwordNeedsRehash(user.passwordHash)) user.passwordHash = hashPassword(String(body.password || ""));
-      await kv(["SET", `nt:user:${email}`, JSON.stringify(user)]);
+      const expectedRole = roleForEmail(email);
+      const needsRehash = passwordNeedsRehash(user.passwordHash);
+      if (user.role !== expectedRole || needsRehash) {
+        user.role = expectedRole;
+        if (needsRehash) user.passwordHash = hashPassword(String(body.password || ""));
+        await kv(["SET", `nt:user:${email}`, JSON.stringify(user)]);
+      }
       return issueSession(res, user, 200, "", req);
     }
 

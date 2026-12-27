@@ -221,13 +221,33 @@ export function roleForEmail(email) {
   return mentors.includes(normalized) ? "mentor" : "member";
 }
 
+let _wsSeedCache = { url: "", ts: 0 };
+let _wsMigratedCache = { url: "", ts: 0 };
+const WARM_CACHE_TTL_MS = 60_000;
+
+export async function kvMget(keys) {
+  if (!Array.isArray(keys) || !keys.length) return [];
+  try {
+    const res = await kv(["MGET", ...keys]);
+    if (Array.isArray(res) && res.length === keys.length) return res;
+  } catch { /* fallback if mock/proxy lacks MGET */ }
+  return Promise.all(keys.map((k) => kv(["GET", k])));
+}
+
 export async function ensureSeeded() {
   if (!kvConfigured()) return false;
+  const kvUrl = process.env.KV_REST_API_URL?.trim() || "";
+  if (_wsSeedCache.url === kvUrl && Date.now() - _wsSeedCache.ts < WARM_CACHE_TTL_MS) {
+    return true;
+  }
   const [seeded, version] = await Promise.all([
     kv(["GET", "nt:ws:seeded"]),
     kv(["GET", "nt:ws:seed_version"]),
   ]);
-  if (seeded && version === "html-v7") return true;
+  if (seeded && version === "html-v7") {
+    _wsSeedCache = { url: kvUrl, ts: Date.now() };
+    return true;
+  }
   const sessions = SESSIONS_SEED.map((s) => ({ ...s }));
   await kv(["SET", "nt:ws:watchlist", JSON.stringify(WATCHLIST_SEED)]);
   await kv(["SET", "nt:ws:trades", JSON.stringify(TRADES_SEED)]);
@@ -253,6 +273,7 @@ export async function ensureSeeded() {
   }
   await kv(["SET", "nt:ws:seeded", new Date().toISOString()]);
   await kv(["SET", "nt:ws:seed_version", "html-v7"]);
+  _wsSeedCache = { url: kvUrl, ts: Date.now() };
   return true;
 }
 
@@ -307,7 +328,12 @@ export async function withKvLock(lockKey, fn, opts = {}) {
 
 export async function migrateSessionsIfNeeded() {
   if (!kvConfigured()) return;
-  if ((await kv(["GET", SESSIONS_MIGRATED_KEY])) === "1") return;
+  const kvUrl = process.env.KV_REST_API_URL?.trim() || "";
+  if (_wsMigratedCache.url === kvUrl && Date.now() - _wsMigratedCache.ts < WARM_CACHE_TTL_MS) return;
+  if ((await kv(["GET", SESSIONS_MIGRATED_KEY])) === "1") {
+    _wsMigratedCache = { url: kvUrl, ts: Date.now() };
+    return;
+  }
   await withKvLock(SESSIONS_LOCK_KEY, async () => {
     if ((await kv(["GET", SESSIONS_MIGRATED_KEY])) === "1") return;
     const legacy = await readJson("nt:ws:sessions", null);
@@ -340,6 +366,7 @@ export async function migrateSessionsIfNeeded() {
       }
     }
     await kv(["SET", SESSIONS_MIGRATED_KEY, "1"]);
+    _wsMigratedCache = { url: kvUrl, ts: Date.now() };
   });
 }
 

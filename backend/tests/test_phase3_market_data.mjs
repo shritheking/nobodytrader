@@ -68,7 +68,7 @@ function serve(handler) {
   return createServer((req, res) => {
     const fake = {
       status(code) { this.code = code; return this; },
-      setHeader() {},
+      setHeader(k, v) { res.setHeader(k, v); },
       json(body) { this.body = body; this.end(); },
       end() {
         res.statusCode = this.code || 200;
@@ -90,7 +90,7 @@ await new Promise((resolve) => candleServer.listen(0, resolve));
 async function get(server, path) {
   const response = await realFetch(`http://127.0.0.1:${server.address().port}${path}`);
   const json = await response.json();
-  return { status: response.status, json };
+  return { status: response.status, json, cacheControl: response.headers.get("cache-control") || "" };
 }
 
 yahooMode = "ok";
@@ -105,8 +105,15 @@ for (const [input, expected] of variations) {
   assert(Array.isArray(result.json.candles) && result.json.candles.length > 0, `${input} candles`);
 }
 
+const cachedCandles = await get(marketServer, "/api/market/candles?symbol=NIFTY&timeframe=1h");
+assert(cachedCandles.cacheControl.includes("s-maxage=15"), `expected s-maxage=15 on candles, got ${cachedCandles.cacheControl}`);
+
+const cachedQuotes = await get(marketServer, "/api/market/quotes?symbols=NIFTY");
+assert(cachedQuotes.status === 200 && cachedQuotes.cacheControl.includes("s-maxage=5"), `expected s-maxage=5 on quotes, got ${cachedQuotes.cacheControl}`);
+
 const unsupported = await get(marketServer, "/api/market/candles?symbol=NOTAREAL&timeframe=1h");
 assert(unsupported.status === 400, `unsupported status ${unsupported.status}`);
+assert(unsupported.cacheControl.includes("no-store"), `expected no-store on unsupported, got ${unsupported.cacheControl}`);
 assert(unsupported.json.error === "unsupported_symbol", unsupported.json.error);
 assert(unsupported.json.live === false && unsupported.json.fallback === false && unsupported.json.sample === false, "unsupported flags");
 assert(unsupported.json.dataStatus === "unsupported", "unsupported dataStatus");
@@ -118,6 +125,7 @@ assert(tvUnsupported.status === 400 && tvUnsupported.json.error === "unsupported
 yahooMode = "fail";
 const failed = await get(marketServer, "/api/market/candles?symbol=USDJPY&timeframe=1h");
 assert(failed.status === 200, `failure status ${failed.status}`);
+assert(failed.cacheControl.includes("no-store"), `expected no-store on fallback sample, got ${failed.cacheControl}`);
 assert(failed.json.ok === false && failed.json.live === false && failed.json.sample === true, JSON.stringify(failed.json));
 assert(failed.json.dataStatus === "fallback" && failed.json.fallback === true, "failure dataStatus");
 assert(Array.isArray(failed.json.candles) && failed.json.candles.length === 0, "failure returned candles");

@@ -32,6 +32,7 @@ function kindOf(req) {
 async function candles(req, res) {
   const requested = String(req.query?.symbol || "");
   if (!isSupportedSymbol(requested)) {
+    if (typeof res.setHeader === "function") res.setHeader("Cache-Control", "no-store");
     return res.status(400).json(unsupportedPayload(requested));
   }
   const symbol = normalizeSymbol(requested);
@@ -46,6 +47,9 @@ async function candles(req, res) {
   const payload = fakeRes.payload || {};
   const raw = payload.candles || [];
   if (payload.ok && raw.length) {
+    if (typeof res.setHeader === "function") {
+      res.setHeader("Cache-Control", "public, s-maxage=15, stale-while-revalidate=30");
+    }
     return res.status(200).json({
       ok: true,
       ...statusFields({
@@ -68,8 +72,10 @@ async function candles(req, res) {
     });
   }
   if (fakeRes.statusCode === 400 || payload.error === "unsupported_symbol") {
+    if (typeof res.setHeader === "function") res.setHeader("Cache-Control", "no-store");
     return res.status(400).json(unsupportedPayload(requested));
   }
+  if (typeof res.setHeader === "function") res.setHeader("Cache-Control", "no-store");
   return res.status(200).json({
     ok: false,
     ...statusFields({ live: false, fallback: true, sample: true, source: "sample" }),
@@ -85,6 +91,7 @@ async function quotes(req, res) {
   const symbols = String(req.query?.symbols || "").split(",").map((s) => s.trim()).filter(Boolean);
   const unsupported = symbols.find((symbol) => !isSupportedSymbol(symbol));
   if (!symbols.length || unsupported) {
+    if (typeof res.setHeader === "function") res.setHeader("Cache-Control", "no-store");
     return res.status(400).json(unsupportedPayload(unsupported || ""));
   }
   const tickers = [];
@@ -98,6 +105,7 @@ async function quotes(req, res) {
     }
   }
   if (!tickers.length) {
+    if (typeof res.setHeader === "function") res.setHeader("Cache-Control", "no-store");
     return res.status(400).json(unsupportedPayload(symbols[0] || ""));
   }
   try {
@@ -120,6 +128,9 @@ async function quotes(req, res) {
       rows.push({ n: symbol, v: { lp: close, ltp: close, chp: typeof chp === "number" ? chp : 0 } });
     }
     if (!rows.length) throw new Error("empty quotes");
+    if (typeof res.setHeader === "function") {
+      res.setHeader("Cache-Control", "public, s-maxage=5, stale-while-revalidate=15");
+    }
     return res.status(200).json({
       ok: true,
       ...statusFields({ live: false, fallback: true, sample: false, source: "tradingview" }),
@@ -127,6 +138,7 @@ async function quotes(req, res) {
       quotes: rows,
     });
   } catch (err) {
+    if (typeof res.setHeader === "function") res.setHeader("Cache-Control", "no-store");
     return res.status(200).json({
       ok: false,
       ...statusFields({ live: false, fallback: true, sample: true, source: "sample" }),

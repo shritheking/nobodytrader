@@ -9,6 +9,7 @@ import {
   currentUser,
   kv,
   kvConfigured,
+  kvMget,
   notConfigured,
   randomUUID,
   readBody,
@@ -242,11 +243,21 @@ async function upsertMemberAndPresence(user, role, channelId) {
   return member;
 }
 
+let _commSeedCache = { url: "", ts: 0 };
+
 async function ensureCommunitySeeded() {
+  const kvUrl = process.env.KV_REST_API_URL?.trim() || "";
+  if (_commSeedCache.url === kvUrl && Date.now() - _commSeedCache.ts < 60_000) return;
   const seeded = await kv(["GET", K_SEEDED]);
-  if (seeded === "1") return;
+  if (seeded === "1") {
+    _commSeedCache = { url: kvUrl, ts: Date.now() };
+    return;
+  }
   await withKvLock("nt:comm:lock:seed", async () => {
-    if ((await kv(["GET", K_SEEDED])) === "1") return;
+    if ((await kv(["GET", K_SEEDED])) === "1") {
+      _commSeedCache = { url: kvUrl, ts: Date.now() };
+      return;
+    }
     const starter = [
       {
         channel: "announcements",
@@ -287,6 +298,7 @@ async function ensureCommunitySeeded() {
       ]);
     }
     await kv(["SET", K_SEEDED, "1"]);
+    _commSeedCache = { url: kvUrl, ts: Date.now() };
   });
 }
 
@@ -345,7 +357,7 @@ async function loadChannelMessages(channelId, limit = 50, beforeId = "") {
     hasMore = startIdx > 0;
   }
   if (!slice.length) return { messages: [], hasMore: false };
-  const raws = await Promise.all(slice.map((id) => kv(["GET", kMsg(id)])));
+  const raws = await kvMget(slice.map((id) => kMsg(id)));
   const messages = [];
   for (const raw of raws) {
     if (!raw) continue;
@@ -473,7 +485,12 @@ export default async function handler(req, res) {
     return res.status(401).json({ ok: false, error: "unauthorized", message: "Sign in to access Community." });
   }
 
-  const ban = await getBanRecord(user.id);
+  const [ban, role, mute] = await Promise.all([
+    getBanRecord(user.id),
+    resolveCommunityRole(user),
+    getMuteRecord(user.id),
+    ensureCommunitySeeded(),
+  ]);
   if (ban) {
     return res.status(403).json({
       ok: false,
@@ -482,12 +499,8 @@ export default async function handler(req, res) {
     });
   }
 
-  await ensureCommunitySeeded();
-
   const url = new URL(req.url || "/", "http://localhost");
   const action = String(url.searchParams.get("action") || "state").trim();
-  const role = await resolveCommunityRole(user);
-  const mute = await getMuteRecord(user.id);
 
   if (req.method === "GET") {
     const channelId = String(url.searchParams.get("channel") || "general").trim();
@@ -589,11 +602,23 @@ export default async function handler(req, res) {
       }
       const rawSince = Number(url.searchParams.get("sinceSeq"));
       const sinceSeq = Number.isFinite(rawSince) ? Math.max(0, Math.floor(rawSince)) : 0;
+      const includeMembers = url.searchParams.get("includeMembers") === "1";
       const [seqRaw] = await Promise.all([
         kv(["GET", K_SEQ]),
         upsertMemberAndPresence(user, role, channelId),
       ]);
       const currentSeq = Number(seqRaw || 0);
+      if (sinceSeq > 0 && currentSeq === sinceSeq && !includeMembers) {
+        return res.status(200).json({
+          ok: true,
+          seq: currentSeq,
+          resyncRequired: false,
+          unchanged: true,
+          events: [],
+          channels: visibleChannelsFor(role, user.tier),
+          me: { id: user.id, name: user.name, handle: user.handle, role, roleLabel: displayRoleLabel(role), tier: user.tier || "Free", muted: Boolean(mute) },
+        });
+      }
       if (currentSeq > sinceSeq) {
         await kv(["HSET", kRead(user.id), channelId, String(currentSeq)]);
       }

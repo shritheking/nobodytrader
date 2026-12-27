@@ -11,6 +11,7 @@ import {
   currentUser,
   kv,
   kvConfigured,
+  kvMget,
   notConfigured,
   randomUUID,
   bodyErrorResponse,
@@ -150,12 +151,39 @@ async function sessionForUser(session, seatsTaken, user) {
 }
 
 async function sessionsWithSeats(sessions, user) {
-  return Promise.all(sessions.map(async (session) => {
-    const [taken, canSee] = await Promise.all([
-      kvConfigured() ? seatsTaken(session.id) : 0,
-      canSeeGoogleMeet(user, session),
-    ]);
+  if (!sessions.length) return [];
+  const configured = kvConfigured();
+  const countKeys = configured ? sessions.map((s) => `nt:ws:rsvcount:${s.id}`) : [];
+  const needRsvCheck = configured && user && user.role !== "admin"
+    ? sessions.map((s) => (
+      s.meetingProvider === "google_meet"
+      && s.googleMeetUri
+      && !["COMPLETED", "CANCELLED", "ENDED", "EXPIRED"].includes(s.status)
+      && !(user.role === "mentor" && (!s.hostUserId || s.hostUserId === user.id))
+    ))
+    : sessions.map(() => false);
+  const rsvKeys = [];
+  const rsvIdxBySession = new Map();
+  sessions.forEach((s, i) => {
+    if (needRsvCheck[i]) {
+      rsvIdxBySession.set(i, countKeys.length + rsvKeys.length);
+      rsvKeys.push(`nt:ws:rsv:${s.id}:${user.id}`);
+    }
+  });
+  const vals = configured ? await kvMget([...countKeys, ...rsvKeys]) : [];
+
+  return sessions.map((session, i) => {
+    const taken = configured ? Number(vals[i] || 0) : 0;
     const item = publicSession(session, taken);
+    const isActiveMeet = session.meetingProvider === "google_meet"
+      && session.googleMeetUri
+      && !["COMPLETED", "CANCELLED", "ENDED", "EXPIRED"].includes(session.status);
+    let canSee = false;
+    if (isActiveMeet && user) {
+      if (user.role === "admin") canSee = true;
+      else if (user.role === "mentor" && (!session.hostUserId || session.hostUserId === user.id)) canSee = true;
+      else if (needRsvCheck[i]) canSee = Boolean(vals[rsvIdxBySession.get(i)]);
+    }
     if (canSee) {
       item.googleMeetUri = session.googleMeetUri;
       if (user.role === "admin" || (user.role === "mentor" && session.hostUserId === user.id)) {
@@ -163,7 +191,7 @@ async function sessionsWithSeats(sessions, user) {
       }
     }
     return item;
-  }));
+  });
 }
 
 export default async function handler(req, res) {

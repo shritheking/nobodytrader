@@ -30,6 +30,12 @@ function runRedisCommand(cmd) {
     sweepExpired(cmd[1]);
     return kvStrings.has(cmd[1]) ? kvStrings.get(cmd[1]) : null;
   }
+  if (op === "MGET") {
+    return cmd.slice(1).map((k) => {
+      sweepExpired(k);
+      return kvStrings.has(k) ? kvStrings.get(k) : null;
+    });
+  }
   if (op === "SET") {
     const k = cmd[1];
     const v = String(cmd[2]);
@@ -381,6 +387,12 @@ let msgAlice1;
   const reconn = await callApi({ method: "GET", query: { action: "poll", channel: "general", sinceSeq: seqBefore }, cookie: cBob });
   assert(reconn.status === 200 && reconn.body.events.length >= 2, "Reconnect poll missed messages");
   assert(reconn.body.me && typeof reconn.body.me.muted === "boolean" && Array.isArray(reconn.body.channels), "Poll must include me and channels");
+
+  // Idle poll fast-path (unchanged: true) vs includeMembers=1
+  const idlePoll = await callApi({ method: "GET", query: { action: "poll", channel: "general", sinceSeq: reconn.body.seq }, cookie: cBob });
+  assert(idlePoll.status === 200 && idlePoll.body.unchanged === true && idlePoll.body.events.length === 0, "Idle poll should fast-path unchanged=true");
+  const memberPoll = await callApi({ method: "GET", query: { action: "poll", channel: "general", sinceSeq: reconn.body.seq, includeMembers: "1" }, cookie: cBob });
+  assert(memberPoll.status === 200 && Array.isArray(memberPoll.body.members) && memberPoll.body.members.length >= 2, "includeMembers=1 should return members");
 
   // Regression: NaN sinceSeq / limit / mute minutes + moderator hierarchy + non-existent target
   const nanPoll = await callApi({ method: "GET", query: { action: "poll", channel: "general", sinceSeq: "abc" }, cookie: cBob });
