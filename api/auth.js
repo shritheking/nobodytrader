@@ -1191,13 +1191,17 @@ export default async function handler(req, res) {
       if (!(await rateLimit(req, "otp-send", email))) {
         return fail(res, 429, "rate_limited", "Too many verification code requests. Please wait.");
       }
-      if (await kv(["GET", `nt:otp_cd:${email}`])) {
+      // Atomic cooldown claim BEFORE account lookup prevents both concurrent double-sends and account enumeration.
+      const cdClaimed = await kv(["SET", `nt:otp_cd:${email}`, "1", "NX", "EX", 60]);
+      if (!cdClaimed) {
         return fail(res, 429, "cooldown", "Please wait 60 seconds before requesting another code.");
       }
       if (!emailConfigured()) {
+        await kv(["DEL", `nt:otp_cd:${email}`]);
         return res.status(200).json({ ok: true, delivery: "pending", message: "If an unverified account exists, a verification code will be sent when email is configured." });
       }
       if (!isAllowedTestRecipient(email)) {
+        await kv(["DEL", `nt:otp_cd:${email}`]);
         return res.status(200).json({ ok: true, delivery: "restricted", message: "Email delivery is restricted in testing mode." });
       }
       const raw = await kv(["GET", `nt:user:${email}`]);
@@ -1213,12 +1217,12 @@ export default async function handler(req, res) {
           const code = String(randomInt(100000, 1000000));
           await Promise.all([
             kv(["SET", `nt:otp:${email}`, JSON.stringify({ codeHash: hashOtpCode(code), exp: Math.floor(Date.now() / 1000) + 600 }), "EX", 600]),
-            kv(["SET", `nt:otp_cd:${email}`, "1", "EX", 60]),
+            kv(["DEL", `nt:otp_tries:${email}`]),
           ]);
           const sendRes = await sendOtpEmail(email, code);
           if (!sendRes.ok) {
             logEmailDelivery("send-otp", sendRes.reason === "network_error" ? "resend_network_error" : "resend_rejected", sendRes.status);
-            await kv(["DEL", `nt:otp:${email}`]);
+            await Promise.all([kv(["DEL", `nt:otp:${email}`]), kv(["DEL", `nt:otp_cd:${email}`])]);
             return res.status(200).json({ ok: true, delivery: "failed", message: "Could not deliver verification code right now." });
           }
           logEmailDelivery("send-otp", "resend_accepted", sendRes.status);
@@ -1246,9 +1250,19 @@ export default async function handler(req, res) {
         hashOtpCode(code),
         String(Math.floor(Date.now() / 1000)),
       ]);
-      const userRaw = otpRaw ? await kv(["GET", `nt:user:${email}`]) : null;
+      if (!otpRaw) {
+        const tries = Number(await kv(["INCR", `nt:otp_tries:${email}`]));
+        if (tries === 1) await kv(["EXPIRE", `nt:otp_tries:${email}`, 600]);
+        if (tries >= 5) {
+          await Promise.all([kv(["DEL", `nt:otp:${email}`]), kv(["DEL", `nt:otp_tries:${email}`])]);
+          return fail(res, 429, "otp_locked", "Too many incorrect attempts. Please request a new verification code.");
+        }
+        return fail(res, 400, "invalid_otp", "This verification code is invalid or has expired.");
+      }
+      await kv(["DEL", `nt:otp_tries:${email}`]);
+      const userRaw = await kv(["GET", `nt:user:${email}`]);
       const user = userRaw ? JSON.parse(userRaw) : null;
-      if (!otpRaw || !user || user.status === "suspended") {
+      if (!user || user.status === "suspended") {
         return fail(res, 400, "invalid_otp", "This verification code is invalid or has expired.");
       }
       if (user.emailVerified === true) {

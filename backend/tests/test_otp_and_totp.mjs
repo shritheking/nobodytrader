@@ -116,9 +116,11 @@ try {
   const unvMe = await call("me", {});
   assert(unvMe.status === 401, "Unverified user must not access /api/auth/me");
 
-  // 2. Enumeration-safe send-otp on missing email
+  // 2. Enumeration-safe send-otp on missing email + atomic cooldown applies identically
   const missing = await call("send-otp", { email: "missing@example.com" });
   assert(missing.status === 200 && missing.body.delivery === "email", `Missing email must remain enumeration-safe: ${missing.status} ${JSON.stringify(missing.body)}`);
+  const missingCd = await call("send-otp", { email: "missing@example.com" });
+  assert(missingCd.status === 429 && missingCd.body.error === "cooldown", "Cooldown must apply uniformly to prevent account enumeration");
 
   // 3. Send real 6-digit OTP -> stored hashed, NOT plaintext; cooldown enforced
   const s1 = await call("send-otp", { email: "otp@example.com" });
@@ -193,7 +195,19 @@ try {
   const disOk = await call("totp-disable", { code: totpNow(secret) }, userCookie);
   assert(disOk.status === 200 && disOk.body.totpEnabled === false, "Valid TOTP must disable 2FA");
 
-  console.log("OTP & TOTP TESTS PASSED (10/10 scenarios)");
+  // 11. Brute-force lockout: 5 wrong OTP guesses lock & delete the active OTP
+  kvStore.delete("nt:otp_cd:brute@example.com");
+  await call("signup", { email: "brute@example.com", name: "Brute User", password: "StrongPassword1!" });
+  await call("send-otp", { email: "brute@example.com" });
+  for (let i = 1; i <= 4; i++) {
+    const r = await call("verify-otp", { email: "brute@example.com", code: "999999" });
+    assert(r.status === 400 && r.body.error === "invalid_otp", `Attempt ${i} should be 400 invalid_otp`);
+  }
+  const locked = await call("verify-otp", { email: "brute@example.com", code: "999999" });
+  assert(locked.status === 429 && locked.body.error === "otp_locked", `5th wrong attempt must lock OTP: ${locked.status} ${JSON.stringify(locked.body)}`);
+  assert(!kvStore.has("nt:otp:brute@example.com"), "Locked OTP must be deleted from Redis");
+
+  console.log("OTP & TOTP TESTS PASSED (11/11 scenarios)");
 } finally {
   globalThis.fetch = origFetch;
 }
