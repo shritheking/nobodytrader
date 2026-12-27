@@ -511,10 +511,17 @@ function permittedChannelsFor(role, tier) {
   return Object.keys(CHANNELS).filter((id) => canReadChannel(id, role, tier));
 }
 
-function buildAblyCapability(permittedChannels) {
+const ABLY_TYPING_PREFIX = "nt:comm:typing:";
+function ablyTypingChannelName(channelId) {
+  return `${ABLY_TYPING_PREFIX}${channelId}`;
+}
+
+function buildAblyCapability(permittedChannels, writableChannels = []) {
   const cap = {};
+  const writableSet = new Set(writableChannels);
   for (const id of permittedChannels) {
     cap[ablyChannelName(id)] = ["subscribe"];
+    cap[ablyTypingChannelName(id)] = writableSet.has(id) ? ["subscribe", "publish"] : ["subscribe"];
   }
   return JSON.stringify(cap);
 }
@@ -524,12 +531,13 @@ async function issueAblyToken(user, role) {
   if (!cfg) return { enabled: false, reason: "realtime_not_configured" };
   const channels = permittedChannelsFor(role, user.tier);
   if (!channels.length) return { enabled: false, reason: "no_permitted_channels" };
+  const writableChannels = channels.filter((id) => canWriteChannel(id, role, user.tier));
 
   const ttl = 3600 * 1000;
   const timestamp = Date.now();
   const nonce = randomUUID().replace(/-/g, "").slice(0, 16);
   const clientId = String(user.id);
-  const capability = buildAblyCapability(channels);
+  const capability = buildAblyCapability(channels, writableChannels);
   const signText = `${cfg.keyName}\n${ttl}\n${capability}\n${clientId}\n${timestamp}\n${nonce}\n`;
   const mac = createHmac("sha256", cfg.keySecret).update(signText, "utf8").digest("base64");
 
@@ -554,7 +562,9 @@ async function issueAblyToken(user, role) {
     token: details.token,
     expires: Number(details.expires || timestamp + ttl),
     channels,
+    typingChannels: writableChannels,
     channelPrefix: ABLY_CHANNEL_PREFIX,
+    typingPrefix: ABLY_TYPING_PREFIX,
   };
 }
 
@@ -574,7 +584,7 @@ async function publishAblyEvent(ev) {
   const cfg = parseAblyConfig();
   if (!cfg || !ev || !ev.channel) return false;
   const auth = Buffer.from(cfg.raw, "utf8").toString("base64");
-  const chName = encodeURIComponent(ablyChannelName(ev.channel));
+  const chName = encodeURIComponent(ev.type === "typing" ? ablyTypingChannelName(ev.channel) : ablyChannelName(ev.channel));
   const payload = JSON.stringify({
     name: String(ev.type || "event"),
     id: `seq-${ev.seq}`,
@@ -618,10 +628,13 @@ async function appendEvent(ev, opts = {}) {
 
 function publicMessage(msg) {
   if (!msg) return null;
+  const isDeleted = Boolean(msg.deletedAt);
   const reactionsSummary = {};
-  for (const [emoji, users] of Object.entries(msg.reactions || {})) {
-    if (Array.isArray(users) && users.length) {
-      reactionsSummary[emoji] = users;
+  if (!isDeleted) {
+    for (const [emoji, users] of Object.entries(msg.reactions || {})) {
+      if (Array.isArray(users) && users.length) {
+        reactionsSummary[emoji] = users;
+      }
     }
   }
   return {
@@ -636,12 +649,13 @@ function publicMessage(msg) {
     authorTier: msg.authorTier || "Free",
     avatarColor: msg.avatarColor || avatarColorFor(msg.userId),
     authorAvatarUrl: msg.authorAvatarUrl || "",
-    text: msg.deletedAt ? "[Message removed]" : msg.text,
-    attachment: msg.deletedAt ? null : (msg.attachment || null),
-    replyTo: msg.replyTo || null,
-    mentions: Array.isArray(msg.mentions) ? msg.mentions : [],
+    text: isDeleted ? "" : msg.text,
+    attachment: isDeleted ? null : (msg.attachment || null),
+    replyTo: isDeleted ? null : (msg.replyTo || null),
+    mentions: isDeleted ? [] : (Array.isArray(msg.mentions) ? msg.mentions : []),
     reactions: reactionsSummary,
     editedAt: msg.editedAt || null,
+    deleted: isDeleted,
     deletedAt: msg.deletedAt || null,
     deletedBy: msg.deletedBy || null,
     createdAt: msg.createdAt,
@@ -672,7 +686,11 @@ async function loadChannelMessages(channelId, limit = 50, beforeId = "") {
   const messages = [];
   for (const raw of raws) {
     if (!raw) continue;
-    try { messages.push(publicMessage(JSON.parse(raw))); } catch { /* ignore */ }
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.deletedAt) continue;
+      messages.push(publicMessage(parsed));
+    } catch { /* ignore */ }
   }
   return { messages, hasMore };
 }
@@ -1382,18 +1400,16 @@ export default async function handler(req, res) {
         return res.status(403).json({ ok: false, error: "forbidden", message: "Cannot signal typing in this channel." });
       }
       const isTyping = Boolean(body.typing);
-      await Promise.all([
-        setEphemeralTyping(channelId, user, isTyping),
-        publishAblyEvent({
-          seq: Date.now(),
-          type: "typing",
-          channel: channelId,
-          userId: user.id,
-          handle: user.handle || "",
-          name: user.name || "Trader",
-          typing: isTyping,
-        }),
-      ]);
+      runInBackground(setEphemeralTyping(channelId, user, isTyping));
+      await publishAblyEvent({
+        seq: Date.now(),
+        type: "typing",
+        channel: channelId,
+        userId: user.id,
+        handle: user.handle || "",
+        name: user.name || "Trader",
+        typing: isTyping,
+      });
       return res.status(200).json({ ok: true });
     }
     if (action === "mark-read") {
@@ -1633,7 +1649,8 @@ export default async function handler(req, res) {
           authorName: orig.authorName,
           authorHandle: orig.authorHandle || "",
           authorAvatarUrl: orig.authorAvatarUrl || "",
-          text: orig.deletedAt ? "[Message removed]" : String(orig.text || "").slice(0, 140),
+          text: orig.deletedAt ? "Original message deleted" : String(orig.text || "").slice(0, 140),
+          ...(orig.deletedAt ? { deleted: true } : {}),
         };
       }
 
@@ -1904,6 +1921,10 @@ export default async function handler(req, res) {
       const seq = Number(await kv(["INCR", K_SEQ]));
       msg.deletedAt = new Date().toISOString();
       msg.deletedBy = isAuthor ? user.id : `${role}:${user.id}`;
+      msg.text = "";
+      msg.attachment = null;
+      msg.reactions = {};
+      msg.mentions = [];
       msg.seq = seq;
       await kv(["SET", kMsg(messageId), JSON.stringify(msg)]);
       const pub = publicMessage(msg);

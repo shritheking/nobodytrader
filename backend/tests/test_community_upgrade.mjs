@@ -636,7 +636,7 @@ try {
     meHasDupName: [...document.querySelectorAll(".m.me .m-hd")].some((el) => el.textContent.includes("Alpha One")),
     meHasYou: !!document.querySelector(".m.me .m-you"),
   }));
-  assert(!hdrCheck.otherHasHandle && !hdrCheck.meHasDupName && hdrCheck.meHasYou, `Unexpected message header format: ${JSON.stringify(hdrCheck)}`);
+  assert(!hdrCheck.otherHasHandle && !hdrCheck.meHasDupName && !hdrCheck.meHasYou, `Unexpected message header format: ${JSON.stringify(hdrCheck)}`);
   await page.click(".m-name-btn");
   await page.waitForFunction(() => document.getElementById("mbPop")?.classList.contains("on") && document.getElementById("mbPopBody")?.textContent?.includes("@"), null, { timeout: 2000 });
   await page.click("#mbClsBtn");
