@@ -714,6 +714,9 @@ try {
     }
     const mobileLayout = await mPage.evaluate(() => {
       const ms = document.getElementById("ms").getBoundingClientRect();
+      const dci = document.querySelector(".dci").getBoundingClientRect();
+      const bn = document.getElementById("bn");
+      const bnHidden = !bn || getComputedStyle(bn).display === "none";
       const me = [...document.querySelectorAll(".m.me")].pop()?.getBoundingClientRect();
       const other = document.querySelector(".m:not(.me)")?.getBoundingClientRect();
       const voiceOk = [...document.querySelectorAll(".m-voice")].every((v) => {
@@ -722,12 +725,14 @@ try {
       });
       return {
         overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+        bnHidden,
+        composerAtBottom: window.innerHeight - dci.bottom < 24,
         edgesOk: (!me || (me.left > ms.left + 8 && me.right <= window.innerWidth - 6)) && (!other || (other.left >= 6 && other.right < window.innerWidth - 8)),
         voiceOk,
-        dbg: { w: window.innerWidth, ms: [ms.left, ms.right], me: me && [me.left, me.right], other: other && [other.left, other.right], voices: [...document.querySelectorAll(".m-voice")].map((v) => { const vr = v.getBoundingClientRect(), br = v.closest(".m-body").getBoundingClientRect(); return [vr.left, vr.right, br.left, br.right]; }) },
       };
     });
     assert(!mobileLayout.overflow, `Horizontal overflow on mobile ${w}px #community`);
+    assert(mobileLayout.bnHidden && mobileLayout.composerAtBottom, `Mobile ${w}px #bn or composer bottom failed: ${JSON.stringify(mobileLayout)}`);
     assert(mobileLayout.edgesOk && mobileLayout.voiceOk, `Mobile ${w}px bubble/voice alignment failed: ${JSON.stringify(mobileLayout)}`);
     assert(mErrors.length === 0, `Mobile ${w}px console/page errors: ${mErrors.join(" | ")}`);
     await ctxM.close();
