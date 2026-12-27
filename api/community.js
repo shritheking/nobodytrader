@@ -3,6 +3,7 @@
 // replies, reactions, edits/deletions, mentions, search, member presence,
 // moderation (mute/ban/audit), unread/mention notifications, and polling sync.
 
+import { createHmac } from "node:crypto";
 import {
   bodyErrorResponse,
   cors,
@@ -302,10 +303,104 @@ async function ensureCommunitySeeded() {
   });
 }
 
+const ABLY_CHANNEL_PREFIX = "nt:comm:";
+
+function parseAblyConfig() {
+  const raw = String(process.env.ABLY_API_KEY || "").trim();
+  const colonIdx = raw.indexOf(":");
+  if (!raw || colonIdx <= 0 || colonIdx === raw.length - 1) return null;
+  const keyName = raw.slice(0, colonIdx);
+  const keySecret = raw.slice(colonIdx + 1);
+  const restUrl = String(process.env.ABLY_REST_URL || "https://rest.ably.io").replace(/\/+$/, "");
+  const wsUrl = String(process.env.ABLY_WS_URL || "wss://realtime.ably.io").replace(/\/+$/, "");
+  return { raw, keyName, keySecret, restUrl, wsUrl };
+}
+
+function ablyChannelName(channelId) {
+  return `${ABLY_CHANNEL_PREFIX}${channelId}`;
+}
+
+function permittedChannelsFor(role, tier) {
+  return Object.keys(CHANNELS).filter((id) => canReadChannel(id, role, tier));
+}
+
+function buildAblyCapability(permittedChannels) {
+  const cap = {};
+  for (const id of permittedChannels) {
+    cap[ablyChannelName(id)] = ["subscribe"];
+  }
+  return JSON.stringify(cap);
+}
+
+async function issueAblyToken(user, role) {
+  const cfg = parseAblyConfig();
+  if (!cfg) return { enabled: false, reason: "realtime_not_configured" };
+  const channels = permittedChannelsFor(role, user.tier);
+  if (!channels.length) return { enabled: false, reason: "no_permitted_channels" };
+
+  const ttl = 3600 * 1000;
+  const timestamp = Date.now();
+  const nonce = randomUUID().replace(/-/g, "").slice(0, 16);
+  const clientId = String(user.id);
+  const capability = buildAblyCapability(channels);
+  const signText = `${cfg.keyName}\n${ttl}\n${capability}\n${clientId}\n${timestamp}\n${nonce}\n`;
+  const mac = createHmac("sha256", cfg.keySecret).update(signText, "utf8").digest("base64");
+
+  const tokenReq = { keyName: cfg.keyName, ttl, capability, clientId, timestamp, nonce, mac };
+  const resp = await fetch(`${cfg.restUrl}/keys/${encodeURIComponent(cfg.keyName)}/requestToken`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify(tokenReq),
+    signal: AbortSignal.timeout(3000),
+  });
+  if (!resp.ok) {
+    return { enabled: false, reason: "provider_token_error", status: resp.status };
+  }
+  const details = await resp.json();
+  if (!details || !details.token) {
+    return { enabled: false, reason: "provider_token_invalid" };
+  }
+  return {
+    enabled: true,
+    provider: "ably",
+    wsUrl: cfg.wsUrl,
+    token: details.token,
+    expires: Number(details.expires || timestamp + ttl),
+    channels,
+    channelPrefix: ABLY_CHANNEL_PREFIX,
+  };
+}
+
+async function publishAblyEvent(ev) {
+  const cfg = parseAblyConfig();
+  if (!cfg || !ev || !ev.channel) return false;
+  const auth = Buffer.from(cfg.raw, "utf8").toString("base64");
+  const chName = encodeURIComponent(ablyChannelName(ev.channel));
+  try {
+    const resp = await fetch(`${cfg.restUrl}/channels/${chName}/messages`, {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${auth}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        name: String(ev.type || "event"),
+        id: `seq-${ev.seq}`,
+        data: ev,
+      }),
+      signal: AbortSignal.timeout(1500),
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
 async function appendEvent(ev) {
   const raw = JSON.stringify(ev);
   await kv(["LPUSH", K_EVENTS, raw]);
   await kv(["LTRIM", K_EVENTS, 0, EVENT_WINDOW - 1]);
+  await publishAblyEvent(ev);
 }
 
 function publicMessage(msg) {
@@ -501,6 +596,25 @@ export default async function handler(req, res) {
 
   const url = new URL(req.url || "/", "http://localhost");
   const action = String(url.searchParams.get("action") || "state").trim();
+
+  if (action === "realtime-token" && (req.method === "GET" || req.method === "POST")) {
+    if (req.method === "POST" && !requireTrustedOrigin(req)) {
+      return res.status(403).json({ ok: false, error: "forbidden_origin", message: "Untrusted request origin." });
+    }
+    if (!(await checkRateLimit(user.id, "rt_token", 20, 60))) {
+      return res.status(429).json({ ok: false, error: "rate_limited", message: "Too many realtime token requests." });
+    }
+    const rt = await issueAblyToken(user, role);
+    if (!rt.enabled) {
+      return res.status(200).json({
+        ok: true,
+        enabled: false,
+        mode: "polling",
+        reason: rt.reason || "realtime_unavailable",
+      });
+    }
+    return res.status(200).json({ ok: true, ...rt });
+  }
 
   if (req.method === "GET") {
     const channelId = String(url.searchParams.get("channel") || "general").trim();
