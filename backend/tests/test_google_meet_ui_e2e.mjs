@@ -245,9 +245,71 @@ try {
   await sPage.goto(`${baseUrl}/#chart`, { waitUntil: "domcontentloaded" });
   await sPage.waitForSelector("#cv", { timeout: 10000 });
 
+  // 7. Custom End Live Class confirmation modal (desktop & mobile; no native confirm())
+  await mPage.evaluate(() => {
+    window.__nativeConfirmCalls = 0;
+    window.__origConfirm = window.confirm;
+    window.confirm = () => { window.__nativeConfirmCalls++; return false; };
+  });
+  await mPage.evaluate(() => { window.__origOpenM = window.open; window.open = () => null; });
+  await mPage.click(`[data-mcstart="${gmSessionId}"]`);
+  await mPage.waitForSelector(`[data-mcend="${gmSessionId}"]`, { timeout: 10000 });
+  await mPage.evaluate(() => { if (window.__origOpenM) window.open = window.__origOpenM; });
+
+  // Open modal & click Cancel
+  await mPage.click(`[data-mcend="${gmSessionId}"]`);
+  await mPage.waitForSelector("#endLiveModal", { timeout: 5000 });
+  assert((await mPage.textContent("#endLiveTitle")).trim() === "End Live Class?", "Modal title mismatch");
+  assert((await mPage.textContent("#endLiveDesc")).trim() === "Are you sure you want to end this live class for all participants?", "Modal description mismatch");
+  await mPage.click("#endLiveCancel");
+  await mPage.waitForSelector("#endLiveModal", { state: "detached", timeout: 5000 });
+  assert((await mPage.locator(`[data-mcend="${gmSessionId}"]`).count()) === 1, "Cancel must not end session");
+
+  // Open modal & press Escape
+  await mPage.click(`[data-mcend="${gmSessionId}"]`);
+  await mPage.waitForSelector("#endLiveModal", { timeout: 5000 });
+  await mPage.keyboard.press("Escape");
+  await mPage.waitForSelector("#endLiveModal", { state: "detached", timeout: 5000 });
+  assert((await mPage.locator(`[data-mcend="${gmSessionId}"]`).count()) === 1, "Escape must not end session");
+
+  // Mobile viewport check + Back button closes modal
+  await mPage.setViewportSize({ width: 390, height: 844 });
+  await mPage.click(`[data-mcend="${gmSessionId}"]`);
+  await mPage.waitForSelector("#endLiveModal", { timeout: 5000 });
+  const mobOverflow = await mPage.evaluate(() => {
+    const m = document.querySelector("#endLiveModal .nt-modal");
+    return m ? m.scrollWidth > m.clientWidth + 1 : true;
+  });
+  assert(!mobOverflow, "End Live Class modal must not overflow on 390px mobile viewport");
+  await mPage.evaluate(() => history.back());
+  await mPage.waitForSelector("#endLiveModal", { state: "detached", timeout: 5000 });
+  assert((await mPage.locator(`[data-mcend="${gmSessionId}"]`).count()) === 1, "Back button must close modal without ending session");
+
+  // Confirm End Live Class executes PATCH once and marks session COMPLETED
+  let endCalls = 0;
+  await mPage.route(`**/api/sessions/${gmSessionId}`, async (route) => {
+    if (route.request().method() === "PATCH") {
+      endCalls++;
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    await route.continue();
+  });
+  await mPage.click(`[data-mcend="${gmSessionId}"]`);
+  await mPage.waitForSelector("#endLiveConfirm", { timeout: 5000 });
+  await mPage.click("#endLiveConfirm");
+  await mPage.waitForSelector("#endLiveModal", { state: "detached", timeout: 10000 });
+  await mPage.waitForFunction((sid) => !document.querySelector(`[data-mcend="${sid}"]`), gmSessionId, { timeout: 10000 });
+  assert(endCalls === 1, `Expected 1 end-session PATCH call, got ${endCalls}`);
+  const nativeCalls = await mPage.evaluate(() => window.__nativeConfirmCalls || 0);
+  assert(nativeCalls === 0, `Native window.confirm must not be called for End Live Class (got ${nativeCalls})`);
+
+  // Student sees COMPLETED after refresh
+  await sPage.goto(`${baseUrl}/#sessions`, { waitUntil: "domcontentloaded" });
+  await sPage.waitForFunction(() => document.body.innerText.includes("COMPLETED"), null, { timeout: 10000 });
+
   await mCtx.close();
   await sCtx.close();
-  console.log("GOOGLE MEET UI E2E TESTS PASSED (6/6 scenarios)");
+  console.log("GOOGLE MEET UI E2E TESTS PASSED (7/7 scenarios)");
 } finally {
   await browser.close().catch(() => {});
   server.close();
