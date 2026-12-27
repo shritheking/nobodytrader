@@ -245,12 +245,24 @@ try {
   await sPage.goto(`${baseUrl}/#chart`, { waitUntil: "domcontentloaded" });
   await sPage.waitForSelector("#cv", { timeout: 10000 });
 
-  // 7. Custom End Live Class confirmation modal (desktop & mobile; no native confirm())
+  // 7. Custom Cancel Session & End Live Class confirmation modals (desktop & mobile; no native confirm())
   await mPage.evaluate(() => {
     window.__nativeConfirmCalls = 0;
     window.__origConfirm = window.confirm;
     window.confirm = () => { window.__nativeConfirmCalls++; return false; };
   });
+
+  // Cancel Session modal: Keep Session does not cancel
+  await mPage.click(`[data-mccancel="${gmSessionId}"]`);
+  await mPage.waitForSelector("#endLiveModal", { timeout: 5000 });
+  assert((await mPage.textContent("#endLiveTitle")).trim() === "Cancel Session?", "Cancel modal title mismatch");
+  assert((await mPage.textContent("#endLiveDesc")).trim() === "Are you sure you want to cancel this session? Reservation history will be preserved.", "Cancel modal description mismatch");
+  assert((await mPage.textContent("#endLiveCancel")).trim() === "Keep Session", "Cancel modal dismiss button mismatch");
+  assert((await mPage.textContent("#endLiveConfirm")).trim() === "Cancel Session", "Cancel modal confirm button mismatch");
+  await mPage.click("#endLiveCancel");
+  await mPage.waitForSelector("#endLiveModal", { state: "detached", timeout: 5000 });
+  assert((await mPage.locator(`[data-mccancel="${gmSessionId}"]`).count()) === 1, "Keep Session must not cancel session");
+
   await mPage.evaluate(() => { window.__origOpenM = window.open; window.open = () => null; });
   await mPage.click(`[data-mcstart="${gmSessionId}"]`);
   await mPage.waitForSelector(`[data-mcend="${gmSessionId}"]`, { timeout: 10000 });

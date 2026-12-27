@@ -1707,7 +1707,7 @@ async function renderMentorConsole(root,sessions){
   const form=wrap.querySelector("#mcForm");if(form)form.onsubmit=ev=>{ev.preventDefault();submitForm(false)};
   const startNow=wrap.querySelector("#mcStartNow");if(startNow)startNow.onclick=()=>submitForm(true);
   wrap.querySelectorAll("[data-mcstart]").forEach(b=>b.onclick=async()=>{if(b.dataset.busy==="1")return;setBtnBusy(b,true,"Starting...");const res=await apiFetch(`/api/sessions/${encodeURIComponent(b.dataset.mcstart)}`,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({status:"LIVE"})});const d=res.data||{};if(!res.ok){showToast(res.message||"Could not start class");setBtnBusy(b,false);return}showToast("Class is live");if(d.session&&d.session.meetingProvider==="google_meet"&&isValidGoogleMeetUrl(d.session.googleMeetUri)){const w=window.open(d.session.googleMeetUri,"_blank","noopener,noreferrer");if(!w)showGmeetFallback(d.session.googleMeetUri)}hydrateSessions()});
-  wrap.querySelectorAll("[data-mccancel]").forEach(b=>b.onclick=async()=>{if(b.dataset.busy==="1")return;if(typeof window!=="undefined"&&typeof window.confirm==="function"&&!window.confirm("Cancel this session? Reservation history will be preserved."))return;setBtnBusy(b,true,"Cancelling...");const res=await apiFetch(`/api/sessions/${encodeURIComponent(b.dataset.mccancel)}`,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({status:"CANCELLED"})});if(!res.ok){showToast(res.message||"Could not cancel session");setBtnBusy(b,false);return}showToast("Session cancelled");hydrateSessions()});
+  wrap.querySelectorAll("[data-mccancel]").forEach(b=>b.onclick=()=>{if(b.dataset.busy==="1")return;openSessionConfirmModal({sessionId:b.dataset.mccancel,triggerBtn:b,title:"Cancel Session?",desc:"Are you sure you want to cancel this session? Reservation history will be preserved.",cancelLabel:"Keep Session",confirmLabel:"Cancel Session",busyLabel:"Cancelling...",status:"CANCELLED",successMsg:"Session cancelled",errFallback:"Could not cancel session"})});
   wrap.querySelectorAll("[data-mcend]").forEach(b=>b.onclick=()=>{if(b.dataset.busy==="1")return;openEndLiveClassModal(b.dataset.mcend,b)});
   const loadRoster=async sid=>{
     _mcRosterId=sid;const rb=wrap.querySelector("#mcRosterBox");const ses=list.find(x=>x.id===sid);if(!rb||!ses)return;
@@ -1721,7 +1721,8 @@ async function renderMentorConsole(root,sessions){
   wrap.querySelectorAll("[data-mcroster]").forEach(b=>b.onclick=()=>loadRoster(b.dataset.mcroster));
   if(_mcRosterId&&list.some(x=>x.id===_mcRosterId))loadRoster(_mcRosterId);
 }
-function openEndLiveClassModal(sessionId,triggerBtn){
+function openSessionConfirmModal(opts){
+  const {sessionId,triggerBtn,title,desc,cancelLabel="Cancel",confirmLabel,busyLabel="Working...",status,successMsg,errFallback="Action failed"}=opts;
   const prev=document.getElementById("endLiveModal");if(prev)prev.remove();
   let submitting=false,closed=false,pushedState=false;
   const bk=document.createElement("div");
@@ -1734,24 +1735,24 @@ function openEndLiveClassModal(sessionId,triggerBtn){
   bk.innerHTML=`<div class="nt-modal">
     <div style="display:flex;align-items:center;gap:12px">
       <div class="nt-modal-ico" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg></div>
-      <h3 id="endLiveTitle" class="nt-modal-title">End Live Class?</h3>
+      <h3 id="endLiveTitle" class="nt-modal-title">${esc(title)}</h3>
     </div>
-    <p id="endLiveDesc" class="nt-modal-desc">Are you sure you want to end this live class for all participants?</p>
+    <p id="endLiveDesc" class="nt-modal-desc">${esc(desc)}</p>
     <p id="endLiveErr" class="nt-modal-err" role="alert"></p>
     <div class="nt-modal-acts">
-      <button type="button" class="btn g" id="endLiveCancel">Cancel</button>
-      <button type="button" class="btn danger" id="endLiveConfirm">End Live Class</button>
+      <button type="button" class="btn g" id="endLiveCancel">${esc(cancelLabel)}</button>
+      <button type="button" class="btn danger" id="endLiveConfirm">${esc(confirmLabel)}</button>
     </div>
   </div>`;
   const onKey=ev=>{if(ev.key==="Escape"&&!submitting){ev.preventDefault();close(false)}};
-  const onPop=()=>{if(closed)return;if(submitting){try{history.pushState({ntModal:"endLive"},"",location.href)}catch{}return}pushedState=false;close(true)};
+  const onPop=()=>{if(closed)return;if(submitting){try{history.pushState({ntModal:"sessionConfirm"},"",location.href)}catch{}return}pushedState=false;close(true)};
   const close=fromPop=>{
     if(closed)return;
     closed=true;
     document.removeEventListener("keydown",onKey);
     window.removeEventListener("popstate",onPop);
     bk.remove();
-    if(pushedState&&!fromPop){pushedState=false;try{if(history.state&&history.state.ntModal==="endLive")history.back()}catch{}}
+    if(pushedState&&!fromPop){pushedState=false;try{if(history.state&&history.state.ntModal==="sessionConfirm")history.back()}catch{}}
     if(triggerBtn&&typeof triggerBtn.focus==="function"&&document.body.contains(triggerBtn))triggerBtn.focus();
   };
   bk.addEventListener("click",ev=>{if(ev.target===bk&&!submitting)close(false)});
@@ -1765,16 +1766,16 @@ function openEndLiveClassModal(sessionId,triggerBtn){
     cancelBtn.disabled=true;
     errEl.style.display="none";
     errEl.textContent="";
-    setBtnBusy(confirmBtn,true,"Ending...");
-    if(triggerBtn)setBtnBusy(triggerBtn,true,"Ending...");
+    setBtnBusy(confirmBtn,true,busyLabel);
+    if(triggerBtn)setBtnBusy(triggerBtn,true,busyLabel);
     try{
-      const res=await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}`,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({status:"COMPLETED"})});
+      const res=await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}`,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({status})});
       if(!res.ok){
         submitting=false;
         cancelBtn.disabled=false;
         setBtnBusy(confirmBtn,false);
         if(triggerBtn)setBtnBusy(triggerBtn,false);
-        const msg=res.message||"Could not end class";
+        const msg=res.message||errFallback;
         errEl.textContent=msg;
         errEl.style.display="block";
         showToast(msg);
@@ -1782,7 +1783,7 @@ function openEndLiveClassModal(sessionId,triggerBtn){
       }
       submitting=false;
       close(false);
-      showToast("Session completed");
+      showToast(successMsg);
       hydrateSessions();
     }catch(e){
       submitting=false;
@@ -1797,9 +1798,12 @@ function openEndLiveClassModal(sessionId,triggerBtn){
   };
   document.body.appendChild(bk);
   document.addEventListener("keydown",onKey);
-  try{history.pushState({ntModal:"endLive"},"",location.href);pushedState=true}catch{}
+  try{history.pushState({ntModal:"sessionConfirm"},"",location.href);pushedState=true}catch{}
   window.addEventListener("popstate",onPop);
   if(cancelBtn&&typeof cancelBtn.focus==="function")cancelBtn.focus();
+}
+function openEndLiveClassModal(sessionId,triggerBtn){
+  openSessionConfirmModal({sessionId,triggerBtn,title:"End Live Class?",desc:"Are you sure you want to end this live class for all participants?",cancelLabel:"Cancel",confirmLabel:"End Live Class",busyLabel:"Ending...",status:"COMPLETED",successMsg:"Session completed",errFallback:"Could not end class"});
 }
 function renderMyReservations(root,reservations,sessions){
   const wrap=root.querySelector("#myReservationsWrap");if(!wrap)return;
