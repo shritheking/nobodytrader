@@ -442,7 +442,7 @@ export async function currentUser(req) {
   ]);
   if (!sessionRaw || !userRaw) return null;
   const user = JSON.parse(userRaw);
-  if (user.status === "suspended" || payload.tv !== user.tokenVersion) return null;
+  if (user.status === "suspended" || user.emailVerified === false || payload.tv !== user.tokenVersion) return null;
   const wanted = roleForEmail(user.email);
   if (user.role !== wanted) {
     user.role = wanted;

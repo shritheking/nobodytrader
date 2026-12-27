@@ -505,7 +505,7 @@ async function currentUser(req) {
   ]);
   if (!sessionRaw || !userRaw) return null;
   const user = JSON.parse(userRaw);
-  if (user.status === "suspended" || payload.tv !== user.tokenVersion) return null;
+  if (user.status === "suspended" || user.emailVerified === false || payload.tv !== user.tokenVersion) return null;
   const wanted = roleForEmail(user.email);
   if (user.role !== wanted) {
     user.role = wanted;
@@ -578,7 +578,12 @@ export default async function handler(req, res) {
         if ((await kv(["GET", `nt:handle:${cleanH}`])) === userId) await kv(["DEL", `nt:handle:${cleanH}`]);
         return fail(res, 409, "email_exists", "An account with this email already exists. Please sign in.");
       }
-      return issueSession(res, user, 201, "", req);
+      return res.status(201).json({
+        ok: true,
+        verificationRequired: true,
+        user: publicUser(user),
+        message: "Account created. Verify your email with the 6-digit code before signing in.",
+      });
     }
 
     if (req.method === "POST" && action === "login") {
@@ -597,6 +602,14 @@ export default async function handler(req, res) {
         return fail(res, 401, "invalid_credentials", "Invalid email or password.");
       }
       if (user.status === "suspended") return fail(res, 403, "suspended", "This account is suspended.");
+      if (user.emailVerified === false) {
+        return res.status(403).json({
+          ok: false,
+          error: "email_not_verified",
+          verificationRequired: true,
+          message: "Please verify your email address before signing in.",
+        });
+      }
       if (user.totpEnabled && user.totpSecret) {
         const totpCode = String(body.totpCode || "").trim();
         const recCode = String(body.recoveryCode || "").trim().toUpperCase();

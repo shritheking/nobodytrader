@@ -101,10 +101,20 @@ async function call(action, body = {}, cookie = "") {
 }
 
 try {
-  // 1. Signup -> unverified account
+  // 1. Signup -> unverified account, NO nt_session cookie issued!
   const su = await call("signup", { email: "otp@example.com", name: "OTP User", password: "StrongPassword1!" });
   assert(su.status === 201 && su.body.user.emailVerified === false, `Signup must start unverified: ${su.status} ${JSON.stringify(su.body)}`);
-  const userCookie = su.cookie;
+  assert(su.body.verificationRequired === true, "Signup must return verificationRequired: true");
+  assert(!su.cookie, "Signup MUST NOT issue nt_session cookie before email verification");
+
+  // 1b. Unverified login rejected (403 email_not_verified)
+  const unvLogin = await call("login", { email: "otp@example.com", password: "StrongPassword1!" });
+  assert(unvLogin.status === 403 && unvLogin.body.error === "email_not_verified", `Unverified login must be rejected: ${unvLogin.status} ${JSON.stringify(unvLogin.body)}`);
+  assert(!unvLogin.cookie, "Unverified login MUST NOT issue session cookie");
+
+  // 1c. Protected /api/auth/me rejects without verified session
+  const unvMe = await call("me", {});
+  assert(unvMe.status === 401, "Unverified user must not access /api/auth/me");
 
   // 2. Enumeration-safe send-otp on missing email
   const missing = await call("send-otp", { email: "missing@example.com" });
@@ -138,6 +148,11 @@ try {
   kvStore.set("nt:otp:exp@example.com", JSON.stringify({ codeHash: "abc", exp: Math.floor(Date.now() / 1000) - 10 }));
   const expRes = await call("verify-otp", { email: "exp@example.com", code: "123456" });
   assert(expRes.status === 400, "Expired OTP must be rejected");
+
+  // 6b. Verified user can now log in and receive nt_session cookie for TOTP setup
+  const vLogin = await call("login", { email: "otp@example.com", password: "StrongPassword1!" });
+  assert(vLogin.status === 200 && vLogin.cookie, "Verified account login must succeed and issue nt_session");
+  const userCookie = vLogin.cookie;
 
   // 7. TOTP setup -> invalid code rejected -> valid code enables & returns 8 recovery codes once
   const setup = await call("totp-setup", {}, userCookie);
