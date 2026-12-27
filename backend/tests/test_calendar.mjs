@@ -175,7 +175,22 @@ try {
         return br.bottom <= pr.bottom + 2 && br.top >= pr.top - 2;
       });
       assert(canReachTech, "More technicals button must be reachable inside scrollable #sh .pn");
-      console.log("CALENDAR & ASSET MODAL E2E TESTS PASSED (all 7 viewports + scroll)");
+
+      // Global ticker (#tk) tests on #home: weekend/holiday/future high-impact/stale/error
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.goto(`${baseUrl}/#home`, { waitUntil: "domcontentloaded" });
+      await page.waitForSelector("#tk.on .tl", { timeout: 5000 });
+      const tkLbl = (await page.textContent("#tk .tl")).trim();
+      assert(["High impact", "Weekend", "Market holiday"].includes(tkLbl), `Unexpected ticker label: ${tkLbl}`);
+      const tkOv = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
+      assert(!tkOv, "Horizontal overflow on #home with ticker");
+
+      // Mobile ticker overflow check
+      await page.setViewportSize({ width: 390, height: 844 });
+      const tkMobOv = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
+      assert(!tkMobOv, "Horizontal overflow on mobile #home with ticker");
+
+      console.log("CALENDAR, TICKER & ASSET MODAL E2E TESTS PASSED (all 7 viewports + scroll)");
     } finally {
       await browser.close();
       srv.close();
