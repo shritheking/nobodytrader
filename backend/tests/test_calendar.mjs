@@ -119,13 +119,37 @@ try {
       await page.goto(`${baseUrl}/#calendar`, { waitUntil: "domcontentloaded" });
       await page.waitForFunction(() => document.body.innerText.includes("US CPI y/y") && document.getElementById("calStatusBadge")?.classList.contains("live"), null, { timeout: 10000 });
 
-      // Filter by High impact + USD + search + Reset
+      // Dynamic summary cards update with filters & date changes
+      assert((await page.textContent("#calStatTotal")).trim() === "2", "Expected Total=2 before filter");
+      assert((await page.textContent("#calStatHi")).trim() === "1", "Expected High=1 before filter");
       await page.click('[data-i="3"]');
       await page.click('[data-cc="USD"]');
       await page.fill("#cq", "CPI");
       assert((await page.locator(".cal-row").count()) === 1, "Expected 1 matching High/USD/CPI row");
+      assert((await page.textContent("#calStatTotal")).trim() === "1", "Expected Total=1 after filter");
+      assert((await page.textContent("#calStatHi")).trim() === "1", "Expected High=1 after filter");
+
+      // Empty state typography check (no oversized text)
+      await page.fill("#cq", "NO_MATCH_XYZ");
+      await page.waitForSelector(".cal-empty b", { timeout: 5000 });
+      const emptyFs = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector(".cal-empty b")).fontSize));
+      assert(emptyFs <= 15, `Empty state font too large: ${emptyFs}px`);
+
+      // Reset restores counts & rows
       await page.click("#calReset");
       await page.waitForFunction(() => document.querySelectorAll(".cal-row").length === 2, null, { timeout: 5000 });
+      assert((await page.textContent("#calStatTotal")).trim() === "2", "Expected Total=2 after reset");
+
+      // Weekend date (2026-12-26 is Saturday) -> Market status shows Weekend
+      await page.fill("#cdate", "2026-12-26");
+      await page.dispatchEvent("#cdate", "change");
+      await page.waitForFunction(() => document.getElementById("calStatMkt")?.textContent?.trim() === "Weekend", null, { timeout: 5000 });
+      assert((await page.textContent("#calStatTotal")).trim() === "0", "Expected Total=0 on weekend");
+
+      // Weekday with zero events (2026-12-29 is Tuesday) -> No releases (NOT Holiday)
+      await page.fill("#cdate", "2026-12-29");
+      await page.dispatchEvent("#cdate", "change");
+      await page.waitForFunction(() => document.getElementById("calStatMkt")?.textContent?.trim() === "No releases", null, { timeout: 5000 });
 
       // All 7 viewports horizontal overflow check
       for (const [w, h] of [[360, 800], [390, 844], [430, 932], [768, 1024], [1280, 800], [1440, 900], [1920, 1080]]) {
