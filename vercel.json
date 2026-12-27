@@ -3,6 +3,20 @@
   "buildCommand": "npm run build && cp pipforge_trading_chart_v7.html dist/index.html && cp pipforge_trading_chart_v7.html dist/pipforge_trading_chart_v7.html",
   "framework": "vite",
   "outputDirectory": "dist",
+  "headers": [
+    {
+      "source": "/static/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+      ]
+    },
+    {
+      "source": "/(index\\.html|pipforge_trading_chart_v7\\.html)?",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }
+      ]
+    }
+  ],
   "rewrites": [
     { "source": "/api/auth/:action", "destination": "/api/auth?action=:action" },
     { "source": "/api/fyers/status", "destination": "/api/fyers-status" },
@@ -13,6 +27,6 @@
     { "source": "/api/sessions/:id/reserve", "destination": "/api/sessions?kind=reserve&id=:id" },
     { "source": "/api/sessions/:id/reservations", "destination": "/api/sessions?kind=session-reservations&id=:id" },
     { "source": "/api/sessions/:id", "destination": "/api/sessions?kind=one&id=:id" },
-    { "source": "/((?!api/).*)", "destination": "/index.html" }
+    { "source": "/((?!api/|static/|assets/).*)", "destination": "/index.html" }
   ]
 }
