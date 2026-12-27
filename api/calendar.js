@@ -1,7 +1,8 @@
 import { allowedOriginFor } from "./_workspace.js";
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
-const FETCH_TIMEOUT_MS = 5000;
+const FF_TIMEOUT_MS = 2200;
+const TV_TIMEOUT_MS = 3000;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const VALID_IMPACTS = new Set(["High", "Medium", "Low"]);
 
@@ -11,6 +12,7 @@ let memCache = {
   source: "",
   fetchedAt: 0,
 };
+let inflightMap = new Map();
 
 function sanitizeStr(v, max = 140) {
   return String(v ?? "").replace(/[\u0000-\u001F\u007F]/g, "").trim().slice(0, max);
@@ -63,7 +65,7 @@ async function fetchForexFactory() {
       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
       Accept: "application/json",
     },
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    signal: AbortSignal.timeout(FF_TIMEOUT_MS),
   });
   if (!ff.ok) throw new Error(`FF HTTP ${ff.status}`);
   const data = await ff.json();
@@ -79,7 +81,7 @@ async function fetchTradingView(fromIso, toIso) {
       Referer: "https://www.tradingview.com/",
       "User-Agent": "Mozilla/5.0",
     },
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    signal: AbortSignal.timeout(TV_TIMEOUT_MS),
   });
   if (!r.ok) throw new Error(`TV HTTP ${r.status}`);
   const d = await r.json();
@@ -97,11 +99,38 @@ async function fetchTradingView(fromIso, toIso) {
   return dedupeAndSort(mapped);
 }
 
+async function loadUpstream(cacheKey, fromIso, toIso) {
+  if (inflightMap.has(cacheKey)) return inflightMap.get(cacheKey);
+  const promise = (async () => {
+    const t0 = performance.now();
+    let ffMs = 0;
+    let tvMs = 0;
+    try {
+      const ffStart = performance.now();
+      const events = await fetchForexFactory();
+      ffMs = Math.round(performance.now() - ffStart);
+      return { events, source: "forexfactory", ffMs, tvMs, totalMs: Math.round(performance.now() - t0) };
+    } catch {
+      ffMs = Math.round(performance.now() - t0);
+      const tvStart = performance.now();
+      const events = await fetchTradingView(fromIso, toIso);
+      tvMs = Math.round(performance.now() - tvStart);
+      return { events, source: "tradingview-fallback", ffMs, tvMs, totalMs: Math.round(performance.now() - t0) };
+    }
+  })().finally(() => {
+    inflightMap.delete(cacheKey);
+  });
+  inflightMap.set(cacheKey, promise);
+  return promise;
+}
+
 export function __resetCalendarCacheForTests() {
   memCache = { key: "", events: [], source: "", fetchedAt: 0 };
+  inflightMap.clear();
 }
 
 export default async function handler(req, res) {
+  const reqT0 = performance.now();
   res.setHeader("Vary", "Origin");
   const origin = allowedOriginFor(req);
   if (origin) res.setHeader("Access-Control-Allow-Origin", origin);
@@ -129,8 +158,10 @@ export default async function handler(req, res) {
 
   // Serve warm cache if fresh and not explicitly refreshed
   if (!forceRefresh && memCache.key === cacheKey && memCache.events.length && now - memCache.fetchedAt < CACHE_TTL_MS) {
+    const dur = Math.round(performance.now() - reqT0);
     res.setHeader("Cache-Control", "s-maxage=300, stale-while-revalidate=600");
     res.setHeader("X-Calendar-Cache", "HIT");
+    res.setHeader("Server-Timing", `cache;dur=${dur},total;dur=${dur}`);
     return res.status(200).json({
       ok: true,
       source: memCache.source,
@@ -141,19 +172,12 @@ export default async function handler(req, res) {
   }
 
   try {
-    let events = [];
-    let source = "";
-    try {
-      events = await fetchForexFactory();
-      source = "forexfactory";
-    } catch {
-      events = await fetchTradingView(fromIso, toIso);
-      source = "tradingview-fallback";
-    }
-
+    const { events, source, ffMs, tvMs } = await loadUpstream(cacheKey, fromIso, toIso);
+    const totalMs = Math.round(performance.now() - reqT0);
     memCache = { key: cacheKey, events, source, fetchedAt: now };
     res.setHeader("Cache-Control", "s-maxage=300, stale-while-revalidate=600");
     res.setHeader("X-Calendar-Cache", "MISS");
+    res.setHeader("Server-Timing", `ff;dur=${ffMs},tv;dur=${tvMs},total;dur=${totalMs}`);
     return res.status(200).json({
       ok: true,
       source,
@@ -161,11 +185,13 @@ export default async function handler(req, res) {
       fetchedAt: new Date(now).toISOString(),
       events,
     });
-  } catch (err) {
+  } catch {
+    const totalMs = Math.round(performance.now() - reqT0);
     // Explicit stale fallback if we have cached events (never masquerade as fresh)
     if (memCache.events.length) {
       res.setHeader("Cache-Control", "no-store");
       res.setHeader("X-Calendar-Cache", "STALE");
+      res.setHeader("Server-Timing", `total;dur=${totalMs}`);
       return res.status(200).json({
         ok: true,
         source: memCache.source,
@@ -176,9 +202,10 @@ export default async function handler(req, res) {
       });
     }
     const reqId = sanitizeStr(req.headers?.["x-request-id"] || "", 48);
-    console.warn("[calendar:error]", JSON.stringify({ reqId, code: "provider_unavailable" }));
+    console.warn("[calendar:error]", JSON.stringify({ reqId, code: "provider_unavailable", totalMs }));
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Calendar-Cache", "ERROR");
+    res.setHeader("Server-Timing", `total;dur=${totalMs}`);
     return res.status(503).json({
       ok: false,
       error: "provider_unavailable",
