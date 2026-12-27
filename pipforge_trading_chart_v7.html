@@ -1044,7 +1044,8 @@ body.fpg:has(.dc) vercel-live-feedback{display:none!important}
 .comm-rule-group{display:flex;flex-direction:column;gap:10px;width:100%;max-width:740px}
 html:has(body.comm-pg:not(.fpg)),body.comm-pg:not(.fpg){overflow-y:auto!important;overflow-x:hidden!important;height:auto!important;min-height:100dvh!important;overscroll-behavior:auto!important}
 body.comm-pg:not(.fpg) main{padding:12px 0 96px!important}
-body.comm-pg:not(.fpg) #bn{display:grid!important}
+@media(max-width:800px){body.comm-pg:not(.fpg) #bn{display:grid!important}}
+@media(min-width:801px){#bn,.bn{display:none!important}}
 body.comm-pg:has(.dc) #bn,body:has(.comm-ctx.on,.comm-img-modal.on,.dc-prof-bk.on) #bn{display:none!important}
 body.comm-pg .dc,body.fpg:has(.dc) .dc{height:calc(100dvh - var(--hh) - env(safe-area-inset-top,0px))!important}
 body.comm-pg .dcm,body.fpg:has(.dc) .dcm{padding-bottom:env(safe-area-inset-bottom,0px)!important}
