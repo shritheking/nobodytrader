@@ -4,6 +4,7 @@
 // moderation (mute/ban/audit), unread/mention notifications, and polling sync.
 
 import { createHmac } from "node:crypto";
+import { put as blobPut, get as blobGet } from "@vercel/blob";
 import {
   bodyErrorResponse,
   cors,
@@ -118,6 +119,7 @@ const kMsg = (id) => `nt:comm:msg:${id}`;
 const kRead = (uid) => `nt:comm:read:${uid}`;
 const kMentions = (uid) => `nt:comm:mentions:${uid}`;
 const kAttachment = (id) => `nt:comm:att:${id}`;
+const kAvatarMeta = (uid) => `nt:comm:avatar:${uid}`;
 
 function sanitizeText(raw, maxLen) {
   return String(raw ?? "")
@@ -739,30 +741,87 @@ function hasValidMagicBytes(buf, mime) {
   return false;
 }
 
+function hasBlobCredentials() {
+  return Boolean(
+    String(process.env.BLOB_READ_WRITE_TOKEN || "").trim() ||
+    (String(process.env.VERCEL_OIDC_TOKEN || "").trim() && String(process.env.BLOB_STORE_ID || "").trim()),
+  );
+}
+
 async function uploadToBlobStorage(pathname, buf, contentType) {
-  const token = String(process.env.BLOB_READ_WRITE_TOKEN || "").trim();
-  if (!token) {
+  if (!hasBlobCredentials()) {
     return { ok: false, error: "storage_not_configured", message: "Object storage (BLOB_READ_WRITE_TOKEN) is not configured." };
   }
-  const baseUrl = String(process.env.BLOB_API_URL || "https://blob.vercel-storage.com").replace(/\/+$/, "");
-  const resp = await fetch(`${baseUrl}/${pathname.replace(/^\/+/, "")}`, {
-    method: "PUT",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": contentType,
-      "x-api-version": "7",
-    },
-    body: buf,
-    signal: AbortSignal.timeout(12000),
+  const cleanPath = pathname.replace(/^\/+/, "");
+  const token = String(process.env.BLOB_READ_WRITE_TOKEN || "").trim() || undefined;
+
+  // Test-only mock hook when BLOB_API_URL is explicitly overridden
+  const customBase = String(process.env.BLOB_API_URL || "").trim().replace(/\/+$/, "");
+  if (customBase) {
+    const resp = await fetch(`${customBase}/${cleanPath}`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${token || "oidc"}`, "Content-Type": contentType, "x-vercel-blob-access": "private", "x-api-version": "7" },
+      body: buf,
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!resp.ok) return { ok: false, error: "storage_upload_failed", message: "Failed to store media object." };
+    const data = await resp.json().catch(() => ({}));
+    if (!data?.url) return { ok: false, error: "storage_upload_failed", message: "Object storage did not return a valid URL." };
+    return { ok: true, blobUrl: data.url, pathname: data.pathname || cleanPath, access: "private" };
+  }
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const accessMode = attempt === 0 ? "private" : "private";
+      const blob = await blobPut(cleanPath, buf, {
+        access: accessMode,
+        contentType,
+        addRandomSuffix: false,
+        ...(token ? { token } : {}),
+      });
+      console.log("[comm:blob]", JSON.stringify({ stage: "upload_ok", access: accessMode, bytes: buf.length }));
+      return { ok: true, blobUrl: blob.url, pathname: blob.pathname || cleanPath, access: accessMode };
+    } catch (err) {
+      const msg = String(err?.message || "");
+      const code = String(err?.name || "BlobError");
+      console.log("[comm:blob]", JSON.stringify({ stage: "upload_error", attempt, code }));
+      if (/public/i.test(msg) && /private/i.test(msg)) {
+        try {
+          const pubBlob = await blobPut(cleanPath, buf, {
+            access: "public",
+            contentType,
+            addRandomSuffix: false,
+            ...(token ? { token } : {}),
+          });
+          console.log("[comm:blob]", JSON.stringify({ stage: "upload_ok", access: "public", bytes: buf.length }));
+          return { ok: true, blobUrl: pubBlob.url, pathname: pubBlob.pathname || cleanPath, access: "public" };
+        } catch (err2) {
+          console.log("[comm:blob]", JSON.stringify({ stage: "upload_public_fallback_error", code: String(err2?.name || "BlobError") }));
+        }
+      }
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+  return { ok: false, error: "storage_upload_failed", message: "Failed to store media object." };
+}
+
+async function readFromBlobStorage(blobUrlOrPath, access = "private") {
+  const token = String(process.env.BLOB_READ_WRITE_TOKEN || "").trim() || undefined;
+  const customBase = String(process.env.BLOB_API_URL || "").trim().replace(/\/+$/, "");
+  if (customBase) {
+    const resp = await fetch(blobUrlOrPath, {
+      headers: { Authorization: `Bearer ${token || "oidc"}` },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!resp.ok) return null;
+    return Buffer.from(await resp.arrayBuffer());
+  }
+  const res = await blobGet(blobUrlOrPath, {
+    access: access === "public" ? "public" : "private",
+    ...(token ? { token } : {}),
   });
-  if (!resp.ok) {
-    return { ok: false, error: "storage_upload_failed", message: "Failed to store media object." };
-  }
-  const data = await resp.json().catch(() => ({}));
-  if (!data || !data.url) {
-    return { ok: false, error: "storage_upload_failed", message: "Object storage did not return a valid URL." };
-  }
-  return { ok: true, url: data.url, pathname: data.pathname || pathname };
+  if (!res || res.statusCode !== 200 || !res.stream) return null;
+  return Buffer.from(await new Response(res.stream).arrayBuffer());
 }
 
 export default async function handler(req, res) {
@@ -814,6 +873,52 @@ export default async function handler(req, res) {
 
   if (req.method === "GET") {
     const channelId = String(url.searchParams.get("channel") || "general").trim();
+    if (action === "media") {
+      const attId = sanitizeText(url.searchParams.get("id") || "", 80);
+      if (!attId) return res.status(400).json({ ok: false, error: "missing_id", message: "Attachment ID required." });
+      const rawAtt = await kv(["GET", kAttachment(attId)]);
+      if (!rawAtt) return res.status(404).json({ ok: false, error: "not_found", message: "Attachment not found." });
+      const att = JSON.parse(rawAtt);
+      if (att.channel && !canReadChannel(att.channel, role, user.tier)) {
+        return res.status(403).json({ ok: false, error: "forbidden", message: "No access to this attachment." });
+      }
+      const targetRef = att.blobUrl || att.pathname || att.url;
+      const bytes = await readFromBlobStorage(targetRef, att.access || "private").catch(() => null);
+      if (!bytes) return res.status(404).json({ ok: false, error: "media_not_found", message: "Media object unavailable." });
+      res.setHeader("Content-Type", att.mime || "application/octet-stream");
+      res.setHeader("Cache-Control", "private, max-age=3600");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Accept-Ranges", "bytes");
+      const rangeHdr = String(req.headers?.range || "");
+      const m = rangeHdr.match(/^bytes=(\d+)-(\d*)$/);
+      if (m) {
+        const start = Number(m[1]);
+        const end = m[2] ? Math.min(bytes.length - 1, Number(m[2])) : bytes.length - 1;
+        if (start >= 0 && start <= end && end < bytes.length) {
+          const slice = bytes.subarray(start, end + 1);
+          res.setHeader("Content-Range", `bytes ${start}-${end}/${bytes.length}`);
+          res.setHeader("Content-Length", String(slice.length));
+          return res.status(206).end(slice);
+        }
+      }
+      res.setHeader("Content-Length", String(bytes.length));
+      return res.status(200).end(bytes);
+    }
+
+    if (action === "avatar") {
+      const uid = sanitizeText(url.searchParams.get("uid") || "", 80);
+      if (!uid) return res.status(400).json({ ok: false, error: "missing_uid", message: "User ID required." });
+      const rawAv = await kv(["GET", kAvatarMeta(uid)]);
+      if (!rawAv) return res.status(404).json({ ok: false, error: "not_found", message: "Avatar not found." });
+      const av = JSON.parse(rawAv);
+      const bytes = await readFromBlobStorage(av.blobUrl || av.pathname, av.access || "private").catch(() => null);
+      if (!bytes) return res.status(404).json({ ok: false, error: "not_found", message: "Avatar object unavailable." });
+      res.setHeader("Content-Type", av.mime || "image/jpeg");
+      res.setHeader("Cache-Control", "private, max-age=3600");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Length", String(bytes.length));
+      return res.status(200).end(bytes);
+    }
     if (action === "channels") {
       const notif = await computeUnread(user.id, role, user.tier);
       return res.status(200).json({
@@ -980,14 +1085,34 @@ export default async function handler(req, res) {
   }
 
   let body;
+  const maxBodyBytes = req.method === "POST" && (action === "upload-avatar" || action === "upload-attachment")
+    ? 4 * 1024 * 1024
+    : undefined;
   try {
-    body = await readBody(req);
+    body = await readBody(req, maxBodyBytes);
   } catch (err) {
     if (bodyErrorResponse(res, err)) return;
     throw err;
   }
 
   if (req.method === "POST") {
+    if (action === "typing") {
+      if (mute) return res.status(200).json({ ok: true, ignored: true });
+      const channelId = String(body.channel || "general").trim();
+      if (!CHANNELS[channelId] || !canWriteChannel(channelId, role, user.tier)) {
+        return res.status(403).json({ ok: false, error: "forbidden", message: "Cannot signal typing in this channel." });
+      }
+      runInBackground(publishAblyEvent({
+        seq: Date.now(),
+        type: "typing",
+        channel: channelId,
+        userId: user.id,
+        handle: user.handle || "",
+        name: user.name || "Trader",
+        typing: Boolean(body.typing),
+      }));
+      return res.status(200).json({ ok: true });
+    }
     if (action === "mark-read") {
       const channelId = String(body.channel || "").trim();
       if (!CHANNELS[channelId] || !canReadChannel(channelId, role, user.tier)) {
@@ -1057,12 +1182,14 @@ export default async function handler(req, res) {
       if (!stored.ok) {
         return res.status(stored.error === "storage_not_configured" ? 503 : 502).json(stored);
       }
-      user.avatarUrl = stored.url;
+      const proxyAvatarUrl = `/api/community?action=avatar&uid=${encodeURIComponent(user.id)}&v=${Date.now()}`;
+      user.avatarUrl = proxyAvatarUrl;
       await Promise.all([
+        kv(["SET", kAvatarMeta(user.id), JSON.stringify({ blobUrl: stored.blobUrl, pathname: stored.pathname, access: stored.access, mime })]),
         kv(["SET", `nt:user:${user.email}`, JSON.stringify(user)]),
         upsertMemberAndPresence(user, role, "general"),
       ]);
-      return res.status(200).json({ ok: true, avatarUrl: stored.url });
+      return res.status(200).json({ ok: true, avatarUrl: proxyAvatarUrl });
     }
 
     if (action === "upload-attachment") {
@@ -1096,6 +1223,7 @@ export default async function handler(req, res) {
       if (!stored.ok) {
         return res.status(stored.error === "storage_not_configured" ? 503 : 502).json(stored);
       }
+      const proxyUrl = `/api/community?action=media&id=${encodeURIComponent(attId)}`;
       const meta = {
         id: attId,
         kind,
@@ -1106,11 +1234,27 @@ export default async function handler(req, res) {
         width: Number(body.width || 0) || null,
         height: Number(body.height || 0) || null,
         durationSec: Number(body.durationSec || 0) || null,
-        url: stored.url,
+        url: proxyUrl,
+        blobUrl: stored.blobUrl,
+        pathname: stored.pathname,
+        access: stored.access,
         createdAt: new Date().toISOString(),
       };
       await kv(["SET", kAttachment(attId), JSON.stringify(meta), "EX", 86400 * 30]);
-      return res.status(200).json({ ok: true, attachment: meta });
+      const publicMeta = {
+        id: meta.id,
+        kind: meta.kind,
+        channel: meta.channel,
+        userId: meta.userId,
+        mime: meta.mime,
+        size: meta.size,
+        width: meta.width,
+        height: meta.height,
+        durationSec: meta.durationSec,
+        url: meta.url,
+        createdAt: meta.createdAt,
+      };
+      return res.status(200).json({ ok: true, attachment: publicMeta });
     }
 
     if (action === "send") {

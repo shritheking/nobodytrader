@@ -103,10 +103,10 @@ export async function kv(command) {
   return data.result;
 }
 
-export async function readBody(req) {
+export async function readBody(req, maxBytes = MAX_BODY_BYTES) {
   if (req.body && typeof req.body === "object" && !Buffer.isBuffer(req.body)) {
     const encoded = JSON.stringify(req.body);
-    if (Buffer.byteLength(encoded) > MAX_BODY_BYTES) {
+    if (Buffer.byteLength(encoded) > maxBytes) {
       throw new BodyError(413, "payload_too_large", "Request body is too large.");
     }
     return req.body;
@@ -115,7 +115,7 @@ export async function readBody(req) {
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_BODY_BYTES) {
+    if (size > maxBytes) {
       throw new BodyError(413, "payload_too_large", "Request body is too large.");
     }
     chunks.push(chunk);

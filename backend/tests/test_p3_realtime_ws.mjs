@@ -433,11 +433,18 @@ try {
   await pageA.fill("#mi", "draft in progress");
   const pollsBefore = pollUrlsA.length;
 
-  // B sends live message -> A receives over WebSocket (no poll needed!)
-  const tStart = performance.now();
+  // Live typing indicator delivery via WebSocket (B types -> A sees "@handle is typing...", cleared on send)
+  await pageB.waitForFunction(() => { const el = document.getElementById("mi"); return el && !el.disabled; }, null, { timeout: 5000 });
+  await pageB.focus("#mi");
+  await pageB.keyboard.type("typing test");
+  await pageA.waitForFunction(() => document.getElementById("commTypingBar")?.classList.contains("on") && document.getElementById("commTypingBar")?.textContent.includes("is typing"), null, { timeout: 5000 }).catch(async (err) => {
+    const bar = await pageA.evaluate(() => ({ cls: document.getElementById("commTypingBar")?.className, txt: document.getElementById("commTypingBar")?.textContent, typing: commState?.typing }));
+    const bState = await pageB.evaluate(() => ({ val: document.getElementById("mi")?.value, dis: document.getElementById("mi")?.disabled, hasOnInput: !!document.getElementById("mi")?.oninput, lastSent: typeof commTypingLastSent !== "undefined" ? commTypingLastSent : -1, u: !!U?.id }));
+    throw new Error(`${err.message} | bState=${JSON.stringify(bState)} | published=${JSON.stringify(ablyPublished.map(p => p.body))} | bar=${JSON.stringify(bar)}`);
+  });
   await pageB.fill("#mi", "Live WS hello from B");
   await pageB.click("#csd");
-  await pageA.waitForFunction(() => document.body.innerText.includes("Live WS hello from B"), null, { timeout: 5000 });
+  await pageA.waitForFunction(() => document.body.innerText.includes("Live WS hello from B") && !document.getElementById("commTypingBar")?.classList.contains("on"), null, { timeout: 5000 });
   assert((await pageA.inputValue("#mi")) === "draft in progress", "Typed draft on A was lost on WS delivery!");
   assert(pollUrlsA.length === pollsBefore, "A should have received message via WebSocket without polling");
 
@@ -457,9 +464,10 @@ try {
     throw new Error(`${err.message} | msgId=${msgId} | inStore=${kvStore.has("nt:comm:msg:" + msgId)} | published=${JSON.stringify(ablyPublished.map(p => p.body?.name))} | aHtml=${aText}`);
   });
 
-  // Edit delivery via WebSocket
+  // Edit delivery via WebSocket (via contextual menu)
   await pageB.hover(`[data-mid="${msgId}"]`);
-  await pageB.click(`[data-medit="${msgId}"]`);
+  await pageB.click(`[data-mctx="${msgId}"]`);
+  await pageB.click(`#commCtxMenu [data-ctx-act="edit"]`);
   await pageB.fill("#mi", "Live WS edited by B");
   await pageB.click("#csd");
   await pageA.waitForFunction(() => document.body.innerText.includes("Live WS edited by B"), null, { timeout: 5000 });
@@ -497,10 +505,11 @@ try {
   await pageA.evaluate(() => window.connectCommRealtime());
   await pageA.waitForFunction(() => document.body.innerText.includes("Missed while offline P3"), null, { timeout: 5000 });
 
-  // Delete delivery via WebSocket
+  // Delete delivery via WebSocket (via contextual menu)
   await pageB.evaluate(() => { window.confirm = () => true; });
   await pageB.hover(`[data-mid="${msgId}"]`);
-  await pageB.click(`[data-mdel="${msgId}"]`);
+  await pageB.click(`[data-mctx="${msgId}"]`);
+  await pageB.click(`#commCtxMenu [data-ctx-act="del"]`);
   await pageA.waitForFunction(() => document.body.innerText.includes("[Message removed]"), null, { timeout: 5000 });
 
   // Mobile viewport WebSocket connection & zero horizontal overflow check

@@ -37,13 +37,29 @@ globalThis.fetch = async (url, options = {}) => {
   const target = String(url);
   if (target.startsWith("http://127.0.0.1")) return realFetch(url, options);
 
-  if (target.startsWith("https://blob.vercel-storage.com/")) {
-    const pathname = target.replace("https://blob.vercel-storage.com/", "");
-    blobStore.set(pathname, options.body);
+  if (target.startsWith("https://blob-mock.example/") || target.startsWith("https://blob.vercel-storage.com/") || target.startsWith("https://blob.public.example/")) {
+    const pathname = target.replace(/^https:\/\/[^/]+\//, "").split("?")[0];
+    if (!options.method || options.method === "GET" || options.method === "HEAD") {
+      const buf = blobStore.get(pathname) || Buffer.from([]);
+      return new Response(options.method === "HEAD" ? null : buf, {
+        status: 200,
+        headers: {
+          "content-type": pathname.endsWith(".webm") ? "audio/webm" : "image/png",
+          "content-length": String(buf.length),
+        },
+      });
+    }
+    blobStore.set(pathname, Buffer.isBuffer(options.body) ? options.body : Buffer.from(options.body || ""));
     return {
       ok: true,
       status: 200,
-      json: async () => ({ url: `${localBlobBaseUrl}/${pathname}`, pathname }),
+      json: async () => ({
+        url: `https://blob-mock.example/${pathname}`,
+        downloadUrl: `https://blob-mock.example/${pathname}?download=1`,
+        pathname,
+        contentType: options.headers?.["content-type"] || "application/octet-stream",
+        contentDisposition: "inline",
+      }),
     };
   }
   if (target === "https://api.ably-fail.example/channels/nt%3Acomm%3Ageneral/messages") {
@@ -154,7 +170,7 @@ function makeRes() {
   };
 }
 
-async function signupAndLogin(name, email, tier = "Free") {
+async function signupAndLogin(name, email, tier = "Free", role = "member") {
   const r1 = makeRes();
   await authHandler(
     { method: "POST", query: { action: "signup" }, headers: { origin: "https://app.example.com" }, body: { name, email, password: "StrongPassword#1" } },
@@ -163,8 +179,10 @@ async function signupAndLogin(name, email, tier = "Free") {
   assert(r1.statusCode === 201, `Signup failed for ${email}: ${r1.statusCode}`);
   const rec = JSON.parse(kvStore.get(`nt:user:${email}`));
   rec.tier = tier;
+  rec.role = role;
   rec.emailVerified = true;
   kvStore.set(`nt:user:${email}`, JSON.stringify(rec));
+  if (role !== "member") getHash("nt:comm:mod_roles").set(rec.id, role);
   const r2 = makeRes();
   await authHandler(
     { method: "POST", query: { action: "login" }, headers: { origin: "https://app.example.com" }, body: { email, password: "StrongPassword#1" } },
@@ -175,7 +193,7 @@ async function signupAndLogin(name, email, tier = "Free") {
 
 // --- 1. Unique @username enforcement ---
 const u1 = await signupAndLogin("Alpha One", "alpha@domain1.com", "Free");
-const u2 = await signupAndLogin("Alpha Two", "alpha@domain2.com", "VIP");
+const u2 = await signupAndLogin("Alpha Two", "alpha@domain2.com", "VIP", "moderator");
 assert(u1.user.handle !== u2.user.handle, `Expected unique handles for same email prefix, got ${u1.user.handle} and ${u2.user.handle}`);
 
 const rTake = makeRes();
@@ -261,14 +279,46 @@ assert(noBlob.statusCode === 503 && noBlob.body.error === "storage_not_configure
 
 // With BLOB_READ_WRITE_TOKEN mocked: image + voice upload & authorization checks
 process.env.BLOB_READ_WRITE_TOKEN = "mock-blob-rw-token";
+process.env.BLOB_API_URL = "https://blob-mock.example";
 const webmValid = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81, 0x01]);
+
+// >64KB payload (90KB) must succeed with 4MB body limit
+const largePng = Buffer.concat([pngValid, Buffer.alloc(90 * 1024, 0x41)]);
+const largeAttRes = makeRes();
+await communityHandler(
+  { method: "POST", url: "/api/community?action=upload-attachment", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { channel: "general", kind: "image", mime: "image/png", dataBase64: largePng.toString("base64"), width: 800, height: 600 } },
+  largeAttRes,
+);
+assert(largeAttRes.statusCode === 200 && largeAttRes.body.attachment?.id, `Expected >64KB upload to succeed, got ${largeAttRes.statusCode}`);
+
+// Avatar upload + authenticated GET /api/community?action=avatar
+const avUp = makeRes();
+await communityHandler(
+  { method: "POST", url: "/api/community?action=upload-avatar", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { mime: "image/png", dataBase64: pngValid.toString("base64") } },
+  avUp,
+);
+assert(avUp.statusCode === 200 && String(avUp.body.avatarUrl || "").includes("action=avatar"), `Avatar upload failed: ${avUp.statusCode}`);
+const avGet = makeRes();
+await communityHandler(
+  { method: "GET", url: `/api/community?action=avatar&uid=${encodeURIComponent(u1.user.id)}`, headers: { cookie: u1.cookie } },
+  avGet,
+);
+assert(avGet.statusCode === 200 && Buffer.isBuffer(avGet.body), `Avatar GET proxy failed: ${avGet.statusCode}`);
 
 const vipAttRes = makeRes();
 await communityHandler(
-  { method: "POST", url: "/api/community?action=upload-attachment", headers: { origin: "https://app.example.com", cookie: u2.cookie }, body: { channel: "general", kind: "image", mime: "image/png", dataBase64: pngValid.toString("base64"), width: 800, height: 600 } },
+  { method: "POST", url: "/api/community?action=upload-attachment", headers: { origin: "https://app.example.com", cookie: u2.cookie }, body: { channel: "signals", kind: "image", mime: "image/png", dataBase64: pngValid.toString("base64"), width: 800, height: 600 } },
   vipAttRes,
 );
-assert(vipAttRes.statusCode === 200 && vipAttRes.body.attachment?.id, "Mocked image upload failed");
+assert(vipAttRes.statusCode === 200 && vipAttRes.body.attachment?.id, `Mocked VIP image upload failed: ${vipAttRes.statusCode} ${JSON.stringify(vipAttRes.body)}`);
+
+// Free user u1 cannot read VIP channel media
+const vipDenyRes = makeRes();
+await communityHandler(
+  { method: "GET", url: `/api/community?action=media&id=${encodeURIComponent(vipAttRes.body.attachment.id)}`, headers: { cookie: u1.cookie } },
+  vipDenyRes,
+);
+assert(vipDenyRes.statusCode === 403, `Expected 403 on cross-channel VIP media read, got ${vipDenyRes.statusCode}`);
 
 // u1 cannot attach u2's attachmentId to a message
 const hijackRes = makeRes();
@@ -278,13 +328,27 @@ await communityHandler(
 );
 assert(hijackRes.statusCode === 403, `Expected 403 on cross-user attachment hijack, got ${hijackRes.statusCode}`);
 
-// Voice upload + send as Community message (no transcription!)
+// Voice upload + authenticated media GET (200 + Range 206) + send as Community message (no transcription!)
 const voiceUp = makeRes();
 await communityHandler(
   { method: "POST", url: "/api/community?action=upload-attachment", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { channel: "general", kind: "voice", mime: "audio/webm", dataBase64: webmValid.toString("base64"), durationSec: 12 } },
   voiceUp,
 );
 assert(voiceUp.statusCode === 200 && voiceUp.body.attachment?.kind === "voice", "Voice upload failed");
+
+const mediaGet = makeRes();
+await communityHandler(
+  { method: "GET", url: `/api/community?action=media&id=${encodeURIComponent(voiceUp.body.attachment.id)}`, headers: { cookie: u1.cookie } },
+  mediaGet,
+);
+assert(mediaGet.statusCode === 200 && Buffer.isBuffer(mediaGet.body), `Expected 200 media proxy, got ${mediaGet.statusCode}`);
+
+const mediaRange = makeRes();
+await communityHandler(
+  { method: "GET", url: `/api/community?action=media&id=${encodeURIComponent(voiceUp.body.attachment.id)}`, headers: { cookie: u1.cookie, range: "bytes=0-3" } },
+  mediaRange,
+);
+assert(mediaRange.statusCode === 206 && Buffer.isBuffer(mediaRange.body) && mediaRange.body.length === 4, `Expected 206 partial audio range, got ${mediaRange.statusCode}`);
 
 // Ably publishing failure must NOT delay or fail send (Redis persists + poll recovers)
 process.env.ABLY_API_KEY = "testApp.testKey:secret";
@@ -331,8 +395,11 @@ const srv = createServer(async (req, res) => {
     }
     const fakeRes = makeRes();
     await communityHandler({ method: req.method, url: req.url, headers: { ...req.headers, origin: "https://app.example.com", cookie: u1.cookie }, body: parsed }, fakeRes);
-    res.writeHead(fakeRes.statusCode, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify(fakeRes.body || {}));
+    const hdrs = Object.keys(fakeRes.headers).length ? fakeRes.headers : { "Content-Type": "application/json" };
+    if (!hdrs["content-type"] && !hdrs["Content-Type"]) hdrs["Content-Type"] = "application/json";
+    res.writeHead(fakeRes.statusCode, hdrs);
+    if (Buffer.isBuffer(fakeRes.body)) return res.end(fakeRes.body);
+    return res.end(typeof fakeRes.body === "string" ? fakeRes.body : JSON.stringify(fakeRes.body || {}));
   }
   if (reqUrl.pathname === "/api/sessions") {
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -407,12 +474,23 @@ try {
   await page.waitForFunction(() => document.getElementById("mbPop")?.classList.contains("on"), null, { timeout: 2000 });
   await page.click("#mbClsBtn");
 
+  // Desktop contextual menu (⋯ button) opens #commCtxMenu inside viewport
+  await page.hover("[data-mid]");
+  await page.click("[data-mctx]");
+  await page.waitForFunction(() => document.getElementById("commCtxMenu")?.classList.contains("on"), null, { timeout: 2000 });
+  const ctxInView = await page.evaluate(() => {
+    const r = document.getElementById("commCtxMenu").getBoundingClientRect();
+    return r.left >= 0 && r.right <= window.innerWidth && r.top >= 0 && r.bottom <= window.innerHeight;
+  });
+  assert(ctxInView, "Desktop contextual menu overflowed viewport");
+  await page.click("#commCtxBk");
+
   assert(dErrors.length === 0, `Desktop console/page errors: ${dErrors.join(" | ")}`);
   await ctxD.close();
 
-  // Responsive mobile widths: 360px, 390px, 430px (Send button works, zero overflow, zero errors)
-  for (const w of [360, 390, 430]) {
-    const ctxM = await browser.newContext({ viewport: { width: w, height: 844 } });
+  // Responsive mobile widths: 360px, 384px, 390px, 412px, 430px (Send button, long-press menu, zero overflow, zero errors)
+  for (const w of [360, 384, 390, 412, 430]) {
+    const ctxM = await browser.newContext({ viewport: { width: w, height: 844 }, hasTouch: true });
     const mPage = await ctxM.newPage();
     const mErrors = [];
     mPage.on("pageerror", (e) => mErrors.push(e.message));
@@ -424,6 +502,15 @@ try {
       await mPage.fill("#mi", "Mobile Send Check");
       await mPage.click("#csd");
       await mPage.waitForFunction(() => document.body.innerText.includes("Mobile Send Check"), null, { timeout: 2000 });
+      // Verify 420ms mobile long-press opens #commCtxMenu
+      await mPage.evaluate(() => {
+        const el = document.querySelector("[data-mid]");
+        const touch = new Touch({ identifier: 1, target: el, clientX: 120, clientY: 200 });
+        el.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, touches: [touch] }));
+      });
+      await mPage.waitForTimeout(480);
+      await mPage.waitForFunction(() => document.getElementById("commCtxMenu")?.classList.contains("on"), null, { timeout: 2000 });
+      await mPage.click("#commCtxBk");
     }
     const overflow = await mPage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
     assert(!overflow, `Horizontal overflow on mobile ${w}px #community`);
