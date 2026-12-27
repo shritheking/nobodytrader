@@ -196,6 +196,30 @@ const u1 = await signupAndLogin("Alpha One", "alpha@domain1.com", "Free");
 const u2 = await signupAndLogin("Alpha Two", "alpha@domain2.com", "VIP", "moderator");
 assert(u1.user.handle !== u2.user.handle, `Expected unique handles for same email prefix, got ${u1.user.handle} and ${u2.user.handle}`);
 
+// --- 1b. Community onboarding & server-side membership gate ---
+const nonMemRes = makeRes();
+await communityHandler(
+  { method: "GET", url: "/api/community?action=messages&channel=general", headers: { cookie: u1.cookie } },
+  nonMemRes,
+);
+assert(nonMemRes.statusCode === 403 && nonMemRes.body?.error === "membership_required", `Expected 403 membership_required for non-member, got ${nonMemRes.statusCode}`);
+
+const badJoin = makeRes();
+await communityHandler(
+  { method: "POST", url: "/api/community?action=join", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { acceptRules: false } },
+  badJoin,
+);
+assert(badJoin.statusCode === 400, `Expected 400 when rules not accepted, got ${badJoin.statusCode}`);
+
+for (const acct of [u1, u2]) {
+  const jr = makeRes();
+  await communityHandler(
+    { method: "POST", url: "/api/community?action=join", headers: { origin: "https://app.example.com", cookie: acct.cookie }, body: { acceptRules: true } },
+    jr,
+  );
+  assert(jr.statusCode === 200 && jr.body?.membership?.joined === true, `Join failed: ${jr.statusCode}`);
+}
+
 const rTake = makeRes();
 await authHandler(
   { method: "POST", query: { action: "username" }, headers: { origin: "https://app.example.com", cookie: u2.cookie }, body: { username: u1.user.handle } },
@@ -278,7 +302,7 @@ await communityHandler(
 assert(noBlob.statusCode === 503 && noBlob.body.error === "storage_not_configured", "Expected 503 storage_not_configured");
 
 // With BLOB_READ_WRITE_TOKEN mocked: image + voice upload & authorization checks
-process.env.BLOB_READ_WRITE_TOKEN = "mock-blob-rw-token";
+process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_mockstore123_secret456";
 process.env.BLOB_API_URL = "https://blob-mock.example";
 const webmValid = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81, 0x01]);
 
@@ -350,6 +374,27 @@ await communityHandler(
 );
 assert(mediaRange.statusCode === 206 && Buffer.isBuffer(mediaRange.body) && mediaRange.body.length === 4, `Expected 206 partial audio range, got ${mediaRange.statusCode}`);
 
+// Direct-to-Blob upload-token -> complete-upload -> image-only & image+caption messages
+const tokUp = makeRes();
+await communityHandler(
+  { method: "POST", url: "/api/community?action=upload-token", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { kind: "image", channel: "general", mime: "image/png", size: 1200 } },
+  tokUp,
+);
+assert(tokUp.statusCode === 200 && tokUp.body?.clientToken && tokUp.body?.uploadUrl, `upload-token failed: ${tokUp.statusCode}`);
+blobStore.set(tokUp.body.pathname, pngValid);
+const compUp = makeRes();
+await communityHandler(
+  { method: "POST", url: "/api/community?action=complete-upload", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { uploadId: tokUp.body.uploadId, blobUrl: `https://blob-mock.example/${tokUp.body.pathname}`, pathname: tokUp.body.pathname, width: 400, height: 300 } },
+  compUp,
+);
+assert(compUp.statusCode === 200 && compUp.body?.attachment?.id, `complete-upload failed: ${compUp.statusCode}`);
+const imgOnlySend = makeRes();
+await communityHandler(
+  { method: "POST", url: "/api/community?action=send", headers: { origin: "https://app.example.com", cookie: u1.cookie }, body: { channel: "general", text: "", attachmentId: compUp.body.attachment.id } },
+  imgOnlySend,
+);
+assert(imgOnlySend.statusCode === 201 && imgOnlySend.body?.message?.attachment?.kind === "image", "Image-only message send failed");
+
 // u2 sends a 65s voice message in general so Chrome verifies received (LEFT) + sent (RIGHT) voice messages with different durations
 const u2VoiceUp = makeRes();
 await communityHandler(
@@ -382,6 +427,20 @@ const html = readFileSync(resolve(root, "pipforge_trading_chart_v7.html"), "utf8
 
 const srv = createServer(async (req, res) => {
   const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+  if (reqUrl.pathname.startsWith("/mock-blob-api")) {
+    const pathname = (reqUrl.searchParams.get("pathname") || reqUrl.pathname.replace(/^\/mock-blob-api\/?/, "")).replace(/^\/+/, "");
+    if (req.method === "PUT") {
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      await new Promise((r) => req.on("end", r));
+      blobStore.set(pathname, Buffer.concat(chunks));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ url: `${process.env.BLOB_API_URL}/${pathname}`, pathname }));
+    }
+    const buf = blobStore.get(pathname) || Buffer.from([]);
+    res.writeHead(200, { "Content-Type": pathname.endsWith(".webm") ? "audio/webm" : "image/png" });
+    return res.end(buf);
+  }
   if (reqUrl.pathname.startsWith("/mock-blob/")) {
     const key = reqUrl.pathname.replace("/mock-blob/", "");
     const buf = blobStore.get(key) || Buffer.from([]);
@@ -425,6 +484,7 @@ const srv = createServer(async (req, res) => {
 
 await new Promise((r) => srv.listen(0, "127.0.0.1", r));
 localBlobBaseUrl = `http://127.0.0.1:${srv.address().port}/mock-blob`;
+process.env.BLOB_API_URL = `http://127.0.0.1:${srv.address().port}/mock-blob-api`;
 // Update existing voice message URL in kvStore so Chrome fetches from local mock-blob server
 for (const [k, v] of kvStore.entries()) {
   if (k.startsWith("nt:comm:msg:") && v.includes("https://blob.public.example/")) {
@@ -539,6 +599,19 @@ try {
   await page.click("#commPrevSend");
   await page.waitForFunction((n) => document.querySelectorAll(".m-voice").length > n, voiceCountBeforeSend, { timeout: 5000 });
 
+  // Verify image attachment media card opens fullscreen lightbox (#commImgModal)
+  await page.click(".m-att-img");
+  await page.waitForFunction(() => document.getElementById("commImgModal")?.classList.contains("on"), null, { timeout: 2000 });
+  await page.click("#commImgModalClose");
+
+  // Verify Announcements & Rules structured cards (not regular chat bubbles)
+  await page.click('[data-ch="announcements"]');
+  await page.waitForFunction(() => document.querySelectorAll(".comm-ann-card").length > 0, null, { timeout: 3000 });
+  await page.click('[data-ch="rules"]');
+  await page.waitForFunction(() => document.querySelectorAll(".comm-rule-card").length > 0 && document.body.innerText.includes("Version 2026.1"), null, { timeout: 3000 });
+  await page.click('[data-ch="general"]');
+  await page.waitForSelector("#mi");
+
   // Preserve drafts across channel switch
   await page.fill("#mi", "saved draft for general");
   await page.click('[data-ch="setups"]');
@@ -591,6 +664,29 @@ try {
       await mPage.waitForTimeout(480);
       await mPage.waitForFunction(() => document.getElementById("commCtxMenu")?.classList.contains("on"), null, { timeout: 2000 });
       await mPage.click("#commCtxBk");
+
+      // Verify vertical scroll touchmove does NOT trigger swipe-to-reply, while horizontal swipe-right DOES trigger reply!
+      await mPage.evaluate(() => {
+        const el = document.querySelector("[data-mid]");
+        const t0 = new Touch({ identifier: 2, target: el, clientX: 100, clientY: 200 });
+        const tV = new Touch({ identifier: 2, target: el, clientX: 104, clientY: 280 });
+        el.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, touches: [t0] }));
+        el.dispatchEvent(new TouchEvent("touchmove", { bubbles: true, touches: [tV] }));
+        el.dispatchEvent(new TouchEvent("touchend", { bubbles: true, changedTouches: [tV] }));
+      });
+      const replyAfterVert = await mPage.evaluate(() => !!document.querySelector(".comm-reply-bar"));
+      assert(!replyAfterVert, "Vertical scroll wrongly triggered swipe-to-reply");
+
+      await mPage.evaluate(() => {
+        const el = document.querySelector("[data-mid]");
+        const t0 = new Touch({ identifier: 3, target: el, clientX: 80, clientY: 220 });
+        const tH = new Touch({ identifier: 3, target: el, clientX: 152, clientY: 224 });
+        el.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, touches: [t0] }));
+        el.dispatchEvent(new TouchEvent("touchmove", { bubbles: true, touches: [tH] }));
+        el.dispatchEvent(new TouchEvent("touchend", { bubbles: true, changedTouches: [tH] }));
+      });
+      await mPage.waitForSelector(".comm-reply-bar");
+      await mPage.click("#commReplyCancel");
     }
     const mobileLayout = await mPage.evaluate(() => {
       const ms = document.getElementById("ms").getBoundingClientRect();

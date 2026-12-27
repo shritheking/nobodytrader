@@ -5,6 +5,7 @@
 
 import { createHmac } from "node:crypto";
 import { put as blobPut, get as blobGet } from "@vercel/blob";
+import { generateClientTokenFromReadWriteToken } from "@vercel/blob/client";
 import {
   bodyErrorResponse,
   cors,
@@ -110,6 +111,9 @@ const K_MEMBERS = "nt:comm:members";
 const K_MOD_ROLES = "nt:comm:mod_roles";
 const K_BANS = "nt:comm:bans";
 const K_MUTES = "nt:comm:mutes";
+const K_MEMBERSHIPS = "nt:comm:memberships";
+const COMM_RULES_VERSION = "2026.1";
+const kUploadPending = (id) => `nt:comm:up:${id}`;
 const K_AUDIT = "nt:comm:audit";
 const K_PRESENCE = "nt:comm:presence";
 const K_SEEDED = "nt:comm:seeded";
@@ -196,6 +200,26 @@ async function getBanRecord(userId) {
   } catch {
     return null;
   }
+}
+
+async function getMembershipRecord(userId, role = "member") {
+  const raw = await kv(["HGET", K_MEMBERSHIPS, userId]);
+  if (raw) {
+    try {
+      const rec = JSON.parse(raw);
+      return {
+        status: rec.status || "active",
+        joined: rec.status === "active",
+        rulesVersion: rec.rulesVersion || COMM_RULES_VERSION,
+        acceptedRulesAt: rec.acceptedRulesAt || null,
+        joinedAt: rec.joinedAt || null,
+      };
+    } catch { /* fallback */ }
+  }
+  if (isMentorOrAdmin(role)) {
+    return { status: "active", joined: true, rulesVersion: COMM_RULES_VERSION, acceptedRulesAt: null, joinedAt: null };
+  }
+  return { status: "none", joined: false, rulesVersion: COMM_RULES_VERSION, acceptedRulesAt: null, joinedAt: null };
 }
 
 async function getMuteRecord(userId) {
@@ -835,22 +859,53 @@ export default async function handler(req, res) {
     return res.status(401).json({ ok: false, error: "unauthorized", message: "Sign in to access Community." });
   }
 
-  const [ban, role, mute] = await Promise.all([
+  const [ban, role, mute, membershipRaw] = await Promise.all([
     getBanRecord(user.id),
     resolveCommunityRole(user),
     getMuteRecord(user.id),
+    kv(["HGET", K_MEMBERSHIPS, user.id]),
     ensureCommunitySeeded(),
   ]);
-  if (ban) {
+  let membership = null;
+  if (membershipRaw) {
+    try {
+      const rec = JSON.parse(membershipRaw);
+      membership = {
+        status: rec.status || "active",
+        joined: rec.status === "active",
+        rulesVersion: rec.rulesVersion || COMM_RULES_VERSION,
+        acceptedRulesAt: rec.acceptedRulesAt || null,
+        joinedAt: rec.joinedAt || null,
+      };
+    } catch { membership = null; }
+  }
+  if (!membership) {
+    membership = isMentorOrAdmin(role)
+      ? { status: "active", joined: true, rulesVersion: COMM_RULES_VERSION, acceptedRulesAt: null, joinedAt: null }
+      : { status: "none", joined: false, rulesVersion: COMM_RULES_VERSION, acceptedRulesAt: null, joinedAt: null };
+  }
+  if (ban || membership.status === "banned") {
     return res.status(403).json({
       ok: false,
       error: "community_banned",
-      message: ban.reason ? `Community access suspended: ${ban.reason}` : "Community access is suspended.",
+      message: ban?.reason ? `Community access suspended: ${ban.reason}` : "Community access is suspended.",
     });
   }
 
   const url = new URL(req.url || "/", "http://localhost");
   const action = String(url.searchParams.get("action") || "state").trim();
+
+  if (req.method === "GET" && action === "membership") {
+    return res.status(200).json({ ok: true, rulesVersion: COMM_RULES_VERSION, membership });
+  }
+
+  const membershipExempt = (req.method === "GET" && action === "avatar") || (req.method === "POST" && (action === "join" || action === "upload-avatar"));
+  if (!membershipExempt && !membership.joined) {
+    if (membership.status === "pending") {
+      return res.status(403).json({ ok: false, error: "membership_pending", message: "Your Community membership is pending moderator approval.", membership });
+    }
+    return res.status(403).json({ ok: false, error: "membership_required", message: "Join the NobodyTrader Community and accept the rules to access channels.", membership });
+  }
 
   if (action === "realtime-token" && (req.method === "GET" || req.method === "POST")) {
     if (req.method === "POST" && !requireTrustedOrigin(req)) {
@@ -1096,13 +1151,183 @@ export default async function handler(req, res) {
   }
 
   if (req.method === "POST") {
+    if (action === "join") {
+      if (body.acceptRules !== true) {
+        return res.status(400).json({ ok: false, error: "rules_not_accepted", message: "You must accept the NobodyTrader Community Rules to join." });
+      }
+      const nextStatus = process.env.COMM_REQUIRE_APPROVAL === "1" && !isMentorOrAdmin(role) ? "pending" : "active";
+      const nowIso = new Date().toISOString();
+      const rec = {
+        status: nextStatus,
+        rulesVersion: COMM_RULES_VERSION,
+        acceptedRulesAt: nowIso,
+        joinedAt: nextStatus === "active" ? nowIso : null,
+      };
+      await kv(["HSET", K_MEMBERSHIPS, user.id, JSON.stringify(rec)]);
+      return res.status(200).json({
+        ok: true,
+        membership: { ...rec, joined: nextStatus === "active" },
+      });
+    }
+
+    if (action === "upload-token") {
+      const kind = String(body.kind || "image").trim().toLowerCase();
+      const mime = String(body.mime || "").trim().toLowerCase();
+      const size = Number(body.size || 0);
+      const channelId = String(body.channel || "general").trim();
+      if (!["image", "voice", "avatar"].includes(kind)) {
+        return res.status(400).json({ ok: false, error: "invalid_kind", message: "Unsupported upload kind." });
+      }
+      if (kind !== "avatar") {
+        if (mute) return res.status(403).json({ ok: false, error: "user_muted", message: "Muted users cannot upload attachments." });
+        if (!CHANNELS[channelId] || !canWriteChannel(channelId, role, user.tier)) {
+          return res.status(403).json({ ok: false, error: "forbidden", message: "No upload permission in this channel." });
+        }
+        if (!(await checkRateLimit(user.id, "upload_att", 15, 60))) {
+          return res.status(429).json({ ok: false, error: "rate_limited", message: "Too many uploads." });
+        }
+      } else if (!(await checkRateLimit(user.id, "upload_avatar", 10, 60))) {
+        return res.status(429).json({ ok: false, error: "rate_limited", message: "Too many avatar uploads." });
+      }
+      const allowedMimes = kind === "voice" ? AUDIO_MIMES : IMAGE_MIMES;
+      if (!allowedMimes.has(mime)) {
+        return res.status(400).json({ ok: false, error: "invalid_mime", message: "Unsupported file format." });
+      }
+      const maxSize = kind === "avatar" ? 2 * 1024 * 1024 : 5 * 1024 * 1024;
+      if (!Number.isFinite(size) || size <= 0 || size > maxSize) {
+        return res.status(400).json({ ok: false, error: "file_too_large", message: `File exceeds ${Math.round(maxSize / (1024 * 1024))} MB limit.` });
+      }
+      const token = String(process.env.BLOB_READ_WRITE_TOKEN || "").trim();
+      if (!token) {
+        return res.status(503).json({ ok: false, error: "storage_not_configured", message: "Object storage is not configured." });
+      }
+      const uploadId = (kind === "avatar" ? "av_" : "att_") + randomUUID().replace(/-/g, "").slice(0, 14);
+      const ext = mime.split("/")[1].replace("jpeg", "jpg").replace(/[^a-z0-9]/g, "") || "bin";
+      const pathname = kind === "avatar"
+        ? `avatars/${user.id}/${uploadId}.${ext}`
+        : `community/${channelId}/${uploadId}.${ext}`;
+      const clientToken = await generateClientTokenFromReadWriteToken({
+        token,
+        pathname,
+        access: "private",
+        allowedContentTypes: [mime],
+        maximumSizeInBytes: maxSize,
+        validUntil: Date.now() + 60_000,
+      });
+      const baseBlobApi = String(process.env.BLOB_API_URL || "https://vercel.com/api/blob").replace(/\/+$/, "");
+      await kv(["SET", kUploadPending(uploadId), JSON.stringify({
+        id: uploadId,
+        kind,
+        channel: kind === "avatar" ? "" : channelId,
+        userId: user.id,
+        mime,
+        size,
+        pathname,
+        access: "private",
+        createdAt: new Date().toISOString(),
+      }), "EX", 300]);
+      return res.status(200).json({
+        ok: true,
+        uploadId,
+        clientToken,
+        uploadUrl: `${baseBlobApi}/?pathname=${encodeURIComponent(pathname)}`,
+        pathname,
+        access: "private",
+      });
+    }
+
+    if (action === "complete-upload") {
+      const uploadId = sanitizeText(body.uploadId || "", 80);
+      const blobUrl = sanitizeText(body.blobUrl || "", 500);
+      const pathname = sanitizeText(body.pathname || "", 240);
+      if (!uploadId || !blobUrl) {
+        return res.status(400).json({ ok: false, error: "invalid_upload", message: "Upload ID and Blob URL required." });
+      }
+      const rawPending = await kv(["GET", kUploadPending(uploadId)]);
+      if (!rawPending) {
+        return res.status(404).json({ ok: false, error: "upload_not_found", message: "Pending upload expired or not found." });
+      }
+      const pending = JSON.parse(rawPending);
+      if (pending.userId !== user.id) {
+        return res.status(403).json({ ok: false, error: "forbidden", message: "Upload belongs to another user." });
+      }
+      if (pathname && pathname !== pending.pathname) {
+        return res.status(400).json({ ok: false, error: "pathname_mismatch", message: "Blob pathname mismatch." });
+      }
+      let parsedUrl;
+      try { parsedUrl = new URL(blobUrl); } catch { parsedUrl = null; }
+      const allowedHost = parsedUrl && (
+        (parsedUrl.protocol === "https:" && parsedUrl.hostname.endsWith(".blob.vercel-storage.com")) ||
+        (process.env.BLOB_API_URL && blobUrl.startsWith(String(process.env.BLOB_API_URL)))
+      );
+      if (!allowedHost) {
+        return res.status(400).json({ ok: false, error: "invalid_blob_url", message: "Untrusted Blob storage URL." });
+      }
+      await kv(["DEL", kUploadPending(uploadId)]);
+
+      if (pending.kind === "avatar") {
+        const avatarProxyUrl = `/api/community?action=avatar&uid=${encodeURIComponent(user.id)}&v=${Date.now()}`;
+        const rawUser = await kv(["GET", `nt:user:${user.email}`]);
+        if (rawUser) {
+          const rec = JSON.parse(rawUser);
+          rec.avatarUrl = avatarProxyUrl;
+          rec.avatarBlobUrl = blobUrl;
+          rec.avatarPathname = pending.pathname;
+          rec.avatarAccess = "private";
+          await kv(["SET", `nt:user:${user.email}`, JSON.stringify(rec)]);
+        }
+        const mRaw = await kv(["HGET", K_MEMBERS, user.id]);
+        if (mRaw) {
+          const m = JSON.parse(mRaw);
+          m.avatarUrl = avatarProxyUrl;
+          await kv(["HSET", K_MEMBERS, user.id, JSON.stringify(m)]);
+        }
+        return res.status(200).json({ ok: true, avatarUrl: avatarProxyUrl });
+      }
+
+      const proxyUrl = `/api/community?action=media&id=${encodeURIComponent(uploadId)}`;
+      const meta = {
+        id: uploadId,
+        kind: pending.kind,
+        channel: pending.channel,
+        userId: user.id,
+        mime: pending.mime,
+        size: pending.size,
+        width: Number(body.width || 0) || null,
+        height: Number(body.height || 0) || null,
+        durationSec: Number(body.durationSec || 0) || null,
+        url: proxyUrl,
+        blobUrl,
+        pathname: pending.pathname,
+        access: "private",
+        createdAt: new Date().toISOString(),
+      };
+      await kv(["SET", kAttachment(uploadId), JSON.stringify(meta), "EX", 86400 * 30]);
+      return res.status(200).json({
+        ok: true,
+        attachment: {
+          id: meta.id,
+          kind: meta.kind,
+          channel: meta.channel,
+          userId: meta.userId,
+          mime: meta.mime,
+          size: meta.size,
+          width: meta.width,
+          height: meta.height,
+          durationSec: meta.durationSec,
+          url: meta.url,
+          createdAt: meta.createdAt,
+        },
+      });
+    }
+
     if (action === "typing") {
       if (mute) return res.status(200).json({ ok: true, ignored: true });
       const channelId = String(body.channel || "general").trim();
       if (!CHANNELS[channelId] || !canWriteChannel(channelId, role, user.tier)) {
         return res.status(403).json({ ok: false, error: "forbidden", message: "Cannot signal typing in this channel." });
       }
-      runInBackground(publishAblyEvent({
+      await publishAblyEvent({
         seq: Date.now(),
         type: "typing",
         channel: channelId,
@@ -1110,7 +1335,7 @@ export default async function handler(req, res) {
         handle: user.handle || "",
         name: user.name || "Trader",
         typing: Boolean(body.typing),
-      }));
+      });
       return res.status(200).json({ ok: true });
     }
     if (action === "mark-read") {
@@ -1483,7 +1708,7 @@ export default async function handler(req, res) {
       const modAction = String(body.modAction || "").trim();
       const targetUserId = sanitizeText(body.targetUserId || "", 80);
       const reason = sanitizeText(body.reason || "", 240);
-      if (!targetUserId || !["mute", "unmute", "ban", "unban", "set_role"].includes(modAction)) {
+      if (!targetUserId || !["mute", "unmute", "ban", "unban", "set_role", "approve_member"].includes(modAction)) {
         return res.status(400).json({ ok: false, error: "invalid_moderation", message: "Invalid moderation parameters." });
       }
       if (targetUserId === user.id) {
@@ -1515,13 +1740,28 @@ export default async function handler(req, res) {
         await writeAuditLog({ action: "unmute", actorId: user.id, actorName: user.name, actorRole: role, targetUserId, reason });
         return res.status(200).json({ ok: true, modAction, targetUserId });
       }
+      if (modAction === "approve_member") {
+        const nowIso = new Date().toISOString();
+        const curRaw = await kv(["HGET", K_MEMBERSHIPS, targetUserId]);
+        let cur = {};
+        try { cur = curRaw ? JSON.parse(curRaw) : {}; } catch {}
+        await kv(["HSET", K_MEMBERSHIPS, targetUserId, JSON.stringify({ ...cur, status: "active", rulesVersion: cur.rulesVersion || COMM_RULES_VERSION, joinedAt: cur.joinedAt || nowIso, approvedBy: user.id })]);
+        await writeAuditLog({ action: "approve_member", actorId: user.id, actorName: user.name, actorRole: role, targetUserId, reason });
+        return res.status(200).json({ ok: true, modAction, targetUserId, status: "active" });
+      }
       if (modAction === "ban") {
-        await kv(["HSET", K_BANS, targetUserId, JSON.stringify({ userId: targetUserId, reason, bannedBy: user.id, bannedAt: Date.now(), expiresAt: null })]);
+        await Promise.all([
+          kv(["HSET", K_BANS, targetUserId, JSON.stringify({ userId: targetUserId, reason, bannedBy: user.id, bannedAt: Date.now(), expiresAt: null })]),
+          kv(["HSET", K_MEMBERSHIPS, targetUserId, JSON.stringify({ status: "banned", rulesVersion: COMM_RULES_VERSION, bannedAt: new Date().toISOString() })]),
+        ]);
         await writeAuditLog({ action: "ban", actorId: user.id, actorName: user.name, actorRole: role, targetUserId, reason });
         return res.status(200).json({ ok: true, modAction, targetUserId });
       }
       if (modAction === "unban") {
-        await kv(["HDEL", K_BANS, targetUserId]);
+        await Promise.all([
+          kv(["HDEL", K_BANS, targetUserId]),
+          kv(["HSET", K_MEMBERSHIPS, targetUserId, JSON.stringify({ status: "active", rulesVersion: COMM_RULES_VERSION, joinedAt: new Date().toISOString() })]),
+        ]);
         await writeAuditLog({ action: "unban", actorId: user.id, actorName: user.name, actorRole: role, targetUserId, reason });
         return res.status(200).json({ ok: true, modAction, targetUserId });
       }

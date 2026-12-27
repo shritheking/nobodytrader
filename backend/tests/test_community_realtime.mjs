@@ -188,6 +188,7 @@ function makeSessionCookie(user) {
     tokenVersion: 1,
   }));
   kvStrings.set(`nt:session:${jti}`, JSON.stringify({ userId: user.id, email: user.email, exp, tv: 1 }));
+  runRedisCommand(["HSET", "nt:comm:memberships", user.id, JSON.stringify({ status: "active", rulesVersion: "2026.1", acceptedRulesAt: new Date().toISOString(), joinedAt: new Date().toISOString() })]);
   const payload = Buffer.from(JSON.stringify({
     sub: user.id, email: user.email, role: user.role || "member", jti, tv: 1, iat: Math.floor(Date.now() / 1000), exp,
   })).toString("base64url");

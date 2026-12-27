@@ -317,6 +317,10 @@ async function createAndLogin(name, email, tier, role = "student") {
 process.env.MENTOR_EMAILS = "vip.p3@example.com";
 const acctA = await createAndLogin("Free Member", "free.p3@example.com", "Free", "student");
 const acctB = await createAndLogin("VIP Mentor", "vip.p3@example.com", "VIP", "mentor");
+await communityHandler(
+  { method: "POST", url: "/api/community?action=join", headers: { origin: "https://app.example.com", cookie: acctA.cookie }, body: { acceptRules: true } },
+  makeRes(),
+);
 
 // --- 1. Token endpoint fallback when ABLY_API_KEY is unset ---
 delete process.env.ABLY_API_KEY;
