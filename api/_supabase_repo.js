@@ -753,6 +753,29 @@ export async function kvSremAtomic(key, members, opts) {
   return Number(data || 0);
 }
 
+export async function commPushAndTrimAtomic({ listKey, msgKey, msgValue, msgId, maxLen }, opts) {
+  const db = await resolveDb(opts);
+  const { data, error } = await db.rpc("nt_comm_push_and_trim", {
+    p_list_key: String(listKey || ""),
+    p_msg_key: String(msgKey || ""),
+    p_msg_value: msgValue,
+    p_msg_id: String(msgId || ""),
+    p_max_len: Math.max(1, Number(maxLen) || 1000),
+  });
+  if (error) throw wrapDbError("commPushAndTrimAtomic", error);
+  return Array.isArray(data) ? data : [];
+}
+
+export async function kvReleaseLockAtomic(key, token, opts) {
+  const db = await resolveDb(opts);
+  const { data, error } = await db.rpc("nt_kv_release_lock", {
+    p_key: String(key || ""),
+    p_token: String(token || ""),
+  });
+  if (error) throw wrapDbError("kvReleaseLockAtomic", error);
+  return Number(data || 0);
+}
+
 export async function deleteAuthTokenByHash({ kind, tokenHash }, opts) {
   const db = await resolveDb(opts);
   const { data, error } = await db.rpc("nt_delete_auth_token", {

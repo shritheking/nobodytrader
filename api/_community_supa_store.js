@@ -3,6 +3,7 @@
 // Supabase PostgreSQL tables when DATA_BACKEND=supabase.
 // SECURITY: Server-only; never exposes service-role keys; never falls back to Redis.
 
+import { randomUUID } from "node:crypto";
 import * as supa from "./_supabase_repo.js";
 
 if (typeof window !== "undefined") {
@@ -69,10 +70,75 @@ function observeMirror(label, promise) {
   });
 }
 
+function isSyntheticSeedMessage(msg) {
+  const uid = String(msg?.userId || "");
+  const id = String(msg?.id || "");
+  return uid === "system-mentor" || uid.startsWith("system-") || id.startsWith("cmsg-seed-");
+}
+
+async function mirrorCommunityMessage(rawValue) {
+  try {
+    const msg = typeof rawValue === "string" ? JSON.parse(rawValue) : rawValue;
+    if (!msg || !msg.id || !msg.channel || !msg.userId) return;
+    // Preserve welcome/seed messages in workspace_kv without violating users(id) FK.
+    if (isSyntheticSeedMessage(msg)) return;
+    await supa.insertCommunityMessage({
+      id: msg.id,
+      channelId: msg.channel,
+      authorId: msg.userId,
+      clientMsgId: msg.clientMsgId || "",
+      body: msg.deleted ? "" : String(msg.text || ""),
+      replyToId: msg.replyTo?.id || null,
+      attachmentMeta: msg.attachments || null,
+    });
+    if (msg.deleted) {
+      await supa.softDeleteCommunityMessage(msg.id).catch((err) => logMirrorError("soft_delete", err));
+    } else if (msg.editedAt || msg.reactions) {
+      await supa.updateCommunityMessage({
+        id: msg.id,
+        body: String(msg.text || ""),
+        reactions: msg.reactions || {},
+      }).catch((err) => logMirrorError("update_message", err));
+    }
+  } catch (err) {
+    logMirrorError("community_message", err);
+  }
+}
+
 export async function communityKv(command) {
   const [rawOp, rawKey, ...rest] = command || [];
   const op = String(rawOp || "").toUpperCase();
   const key = String(rawKey || "");
+
+  // --- EVAL operations (PUSH_AND_TRIM_LUA & RELEASE_LOCK_LUA) ---
+  if (op === "EVAL") {
+    const script = key;
+    const numKeys = Number(rest[0] || 0);
+    if (numKeys === 2 && script.includes("RPUSH") && script.includes("LTRIM")) {
+      // ["EVAL", PUSH_AND_TRIM_LUA, 2, listKey, msgKey, msgJson, msgId, maxLen]
+      const listKey = String(rest[1] || "");
+      const msgKey = String(rest[2] || "");
+      const msgJson = String(rest[3] || "{}");
+      const msgId = String(rest[4] || "");
+      const maxLen = Math.max(1, Number(rest[5]) || 1000);
+      const evicted = await supa.commPushAndTrimAtomic({
+        listKey: `${LIST_PREFIX}${listKey}`,
+        msgKey: `${KV_PREFIX}${msgKey}`,
+        msgValue: msgJson,
+        msgId,
+        maxLen,
+      });
+      await mirrorCommunityMessage(msgJson);
+      return evicted;
+    }
+    if (numKeys === 1 && script.includes("DEL")) {
+      // ["EVAL", RELEASE_LOCK_LUA, 1, lockKey, token]
+      const lockKey = String(rest[1] || "");
+      const token = String(rest[2] || "");
+      return supa.kvReleaseLockAtomic(`${KV_PREFIX}${lockKey}`, token);
+    }
+    throw new Error("Unsupported Supabase community EVAL script");
+  }
 
   // --- Scalar operations ---
   if (op === "GET") {
@@ -84,34 +150,10 @@ export async function communityKv(command) {
     const opts = parseSetOpts(rest.slice(1));
     const res = await setScalar(key, value, opts);
 
-    // Mirror canonical community message writes to public.community_messages
+    // Mirror canonical non-seed community message writes to public.community_messages
     // via the atomic idempotent nt_insert_community_message RPC.
     if (res === "OK" && key.startsWith("nt:comm:msg:")) {
-      try {
-        const msg = JSON.parse(value);
-        if (msg && msg.id && msg.channel && msg.userId) {
-          await supa.insertCommunityMessage({
-            id: msg.id,
-            channelId: msg.channel,
-            authorId: msg.userId,
-            clientMsgId: msg.clientMsgId || "",
-            body: msg.deleted ? "" : String(msg.text || ""),
-            replyToId: msg.replyTo?.id || null,
-            attachmentMeta: msg.attachments || null,
-          });
-          if (msg.deleted) {
-            await supa.softDeleteCommunityMessage(msg.id).catch(() => {});
-          } else if (msg.editedAt || msg.reactions) {
-            await supa.updateCommunityMessage({
-              id: msg.id,
-              body: String(msg.text || ""),
-              reactions: msg.reactions || {},
-            }).catch(() => {});
-          }
-        }
-      } catch (err) {
-        logMirrorError("community_message", err);
-      }
+      await mirrorCommunityMessage(value);
     }
     return res;
   }
@@ -261,9 +303,20 @@ export async function communityKvMget(keys) {
   return Promise.all(keys.map((k) => getScalar(String(k || ""))));
 }
 
-export async function withCommunityLock(lockKey, fn) {
-  const claimed = await communityKv(["SET", lockKey, "1", "NX", "EX", 10]);
-  if (!claimed) {
+export async function withCommunityLock(lockKey, fn, opts = {}) {
+  const attempts = Math.max(1, Number(opts.attempts || 40));
+  const ttlSec = Math.max(1, Number(opts.ttlSec || 5));
+  const token = randomUUID();
+  let acquired = false;
+  for (let i = 0; i < attempts; i += 1) {
+    const res = await communityKv(["SET", lockKey, token, "NX", "EX", ttlSec]);
+    if (res === "OK") {
+      acquired = true;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 15 + (i % 5) * 5));
+  }
+  if (!acquired) {
     const err = new Error("Community resource is temporarily locked.");
     err.code = "lock_timeout";
     throw err;
@@ -271,6 +324,6 @@ export async function withCommunityLock(lockKey, fn) {
   try {
     return await fn();
   } finally {
-    await communityKv(["DEL", lockKey]).catch(() => {});
+    await supa.kvReleaseLockAtomic(`${KV_PREFIX}${lockKey}`, token).catch(() => {});
   }
 }
