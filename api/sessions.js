@@ -525,6 +525,7 @@ export default async function handler(req, res) {
     if (err?.code === "lock_timeout") {
       return fail(res, 503, "lock_timeout", "Sessions service is temporarily busy. Please try again.");
     }
+    console.error("[sessions:kv_error]", String(err?.message || "unknown_error").slice(0, 80));
     return fail(res, 502, "store_unavailable", "Sessions backend could not reach its store. Please try again.");
   }
 }

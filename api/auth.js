@@ -57,18 +57,26 @@ function missingEnv() {
   return missing;
 }
 
+const KV_RETRY_DELAYS_MS = [200, 500];
+
 async function kv(command) {
-  const r = await fetch(process.env.KV_REST_API_URL, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${process.env.KV_REST_API_TOKEN}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(command),
-  });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok || data.error) throw new Error(`KV request failed (HTTP ${r.status})`);
-  return data.result;
+  for (let attempt = 0; attempt <= KV_RETRY_DELAYS_MS.length; attempt += 1) {
+    const r = await fetch(process.env.KV_REST_API_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${process.env.KV_REST_API_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(command),
+    });
+    if (r.status === 429 && attempt < KV_RETRY_DELAYS_MS.length) {
+      await new Promise((resolve) => setTimeout(resolve, KV_RETRY_DELAYS_MS[attempt]));
+      continue;
+    }
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || data.error) throw new Error(`KV request failed (HTTP ${r.status})`);
+    return data.result;
+  }
 }
 
 const b64url = (buf) => Buffer.from(buf).toString("base64url");
@@ -1390,6 +1398,7 @@ export default async function handler(req, res) {
     return fail(res, 405, "method_not_allowed", "Method/action not supported.");
   } catch (err) {
     if (bodyErrorResponse(res, err)) return;
+    console.error("[auth:kv_error]", String(err?.message || "unknown_error").slice(0, 80));
     return res.status(502).json({
       ok: false, error: "auth_request_failed",
       message: "Auth backend could not complete this request. Please try again.",
