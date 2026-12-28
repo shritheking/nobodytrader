@@ -116,9 +116,11 @@ export const ProfilePage: React.FC = () => {
         <div className="term-panel p-6 max-w-md mx-auto space-y-3 text-center">
           <p className="text-sm font-bold text-[#E6EAF0]">Sign in to manage your trader profile</p>
           <div className="flex justify-center gap-2">
-            <button onClick={() => loginAsDemoRole('member')} className="term-btn-primary">
-              Demo Member
-            </button>
+            {import.meta.env.DEV && (
+              <button onClick={() => loginAsDemoRole('member')} className="term-btn-primary">
+                Demo Member
+              </button>
+            )}
             <Link to="/login" className="term-btn-secondary">
               Login Page
             </Link>
@@ -149,7 +151,7 @@ export const ProfilePage: React.FC = () => {
               <Link to="/admin" className="term-btn-primary text-[11px]">
                 <Shield className="w-3.5 h-3.5" /> Admin Console
               </Link>
-            ) : (
+            ) : import.meta.env.DEV ? (
               <button
                 onClick={() => {
                   loginAsDemoRole('admin');
@@ -159,7 +161,7 @@ export const ProfilePage: React.FC = () => {
               >
                 <Shield className="w-3.5 h-3.5" /> Switch to Admin Demo
               </button>
-            )}
+            ) : null}
             <button
               onClick={() => {
                 logout();

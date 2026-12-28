@@ -13,15 +13,15 @@ import type {
   UserProfile,
 } from '../types';
 
+// Hardcoded demo passwords are intentionally removed. Real authentication
+// is handled strictly server-side via /api/auth/login and /api/auth/signup.
 export const DEMO_CREDENTIALS = {
   member: {
-    email: 'trader@mrnobodytrader.com',
-    password: 'Trader@2026',
+    email: '',
     label: 'Registered Trader / Member (Premium)',
   },
   admin: {
-    email: 'admin@mrnobodytrader.com',
-    password: 'Admin@2026',
+    email: '',
     label: 'Platform Administrator (Owner)',
   },
 };

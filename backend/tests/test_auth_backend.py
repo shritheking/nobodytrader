@@ -52,10 +52,10 @@ def test_signup_login_me_logout(client):
         "/api/auth/login",
         json={"email": "trader@example.com", "password": "password123"},
     )
-    assert r.status_code == 200 and r.json()["token"]
-    token = r.json()["token"]
-    client.cookies.clear()
-    r = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200
+    assert "token" not in r.json()
+    assert client.cookies.get("nt_session")
+    r = client.get("/api/auth/me")
     assert r.status_code == 200
 
 
@@ -91,7 +91,9 @@ def test_admin_allowlist_promotion(client):
 
 
 def test_token_tamper_and_expiry(client, monkeypatch):
-    token = signup(client).json()["token"]
+    signup(client)
+    token = client.cookies.get("nt_session")
+    assert token
     client.cookies.clear()
     tampered = token[:-2] + ("aa" if not token.endswith("aa") else "bb")
     r = client.get("/api/auth/me", headers={"Authorization": f"Bearer {tampered}"})
@@ -120,12 +122,14 @@ def test_token_tamper_and_expiry(client, monkeypatch):
 
 
 def test_change_password_revokes_old_token(client):
-    token = signup(client).json()["token"]
+    signup(client)
+    token = client.cookies.get("nt_session")
     r = client.post(
         "/api/auth/change-password",
         json={"current_password": "password123", "new_password": "newpassword456"},
     )
     assert r.status_code == 200
+    assert "token" not in r.json()
     client.cookies.clear()
     r = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
     assert r.status_code == 401
