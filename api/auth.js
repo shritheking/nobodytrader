@@ -267,8 +267,46 @@ function hashOtpCode(code) {
 
 async function sendOtpEmail(email, code) {
   const subject = "Your NobodyTrader verification code";
-  const text = `Your NobodyTrader 6-digit verification code is: ${code}\n\nThis code expires in 10 minutes and can only be used once.\nIf you did not request this, you can safely ignore this email.\n`;
-  const html = `<div style="font-family:Inter,system-ui,sans-serif;max-width:480px;margin:0 auto;background:#0a0f1c;color:#f1f5f9;padding:28px;border-radius:14px;border:1px solid #1e293b"><div style="font-size:13px;font-weight:700;letter-spacing:.08em;color:#3b82f6;text-transform:uppercase">Mr Nobody Trader</div><h2 style="margin:10px 0 8px;font-size:20px;color:#fff">Verify your email</h2><p style="margin:0 0 18px;font-size:14px;line-height:1.5;color:#cbd5e1">Enter this 6-digit verification code in NobodyTrader to verify your email address:</p><div style="background:#111827;border:1px solid #2563eb;border-radius:10px;padding:16px;text-align:center;font-size:28px;font-weight:800;letter-spacing:8px;color:#fff">${code}</div><p style="margin:16px 0 0;font-size:12.5px;color:#94a3b8">This code expires in <b>10 minutes</b> and can only be used once.</p></div>`;
+  const text = [
+    `Your NobodyTrader verification code is: ${code}`,
+    "",
+    "Enter this 6-digit code on the NobodyTrader verification screen to confirm your email address.",
+    "",
+    "Important:",
+    "- This code expires in 10 minutes.",
+    "- This code can only be used once.",
+    "- Never share this code with anyone.",
+    "",
+    "If you did not request this verification code, you can safely ignore this email.",
+    "",
+    "MrNobody Trader (NobodyTrader)",
+    "Support: mrnobodytrader40@gmail.com",
+  ].join("\n");
+  const html = [
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${subject}</title></head>`,
+    `<body style="margin:0;padding:0;background:#f4f7fb;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Inter,Helvetica,Arial,sans-serif;color:#0f172a">`,
+    `<div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all">Your NobodyTrader verification code is ${code}. Expires in 10 minutes.</div>`,
+    `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#f4f7fb;padding:28px 14px">`,
+    `<tr><td align="center">`,
+    `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:480px;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden">`,
+    `<tr><td style="padding:24px 28px 8px;border-bottom:1px solid #f1f5f9">`,
+    `<div style="font-size:12px;font-weight:800;letter-spacing:.08em;color:#2563eb;text-transform:uppercase">MR NOBODY TRADER</div>`,
+    `</td></tr>`,
+    `<tr><td style="padding:24px 28px 20px">`,
+    `<h1 style="margin:0 0 8px;font-size:22px;line-height:1.25;color:#0f172a">Verify your email</h1>`,
+    `<p style="margin:0 0 18px;font-size:14.5px;line-height:1.55;color:#475569">Enter the 6-digit verification code below on the NobodyTrader verification screen to finish setting up your account:</p>`,
+    `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr><td align="center" style="background:#eff6ff;border:1.5px solid #bfdbfe;border-radius:12px;padding:18px 14px">`,
+    `<div style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'Courier New',monospace;font-size:32px;font-weight:800;letter-spacing:8px;color:#1d4ed8;user-select:all;-webkit-user-select:all">${code}</div>`,
+    `</td></tr></table>`,
+    `<p style="margin:18px 0 6px;font-size:13.5px;line-height:1.5;color:#334155"><strong>Expires in 10 minutes.</strong> This code is <strong>single-use</strong> and will stop working after verification.</p>`,
+    `<p style="margin:0;font-size:13px;line-height:1.5;color:#64748b">For your security, never share this code with anyone. If you did not create a NobodyTrader account, you can safely ignore this email.</p>`,
+    `</td></tr>`,
+    `<tr><td style="padding:14px 28px 22px;background:#f8fafc;border-top:1px solid #f1f5f9;font-size:12px;line-height:1.5;color:#64748b">`,
+    `NobodyTrader &middot; MrNobody Trader &middot; Need help? <a href="mailto:mrnobodytrader40@gmail.com" style="color:#2563eb;text-decoration:none">mrnobodytrader40@gmail.com</a>`,
+    `</td></tr>`,
+    `</table>`,
+    `</td></tr></table></body></html>`,
+  ].join("");
   return sendResendEmail(email, subject, { html, text });
 }
 
