@@ -27,6 +27,8 @@
     { "source": "/api/sessions/:id/reserve", "destination": "/api/sessions?kind=reserve&id=:id" },
     { "source": "/api/sessions/:id/reservations", "destination": "/api/sessions?kind=session-reservations&id=:id" },
     { "source": "/api/sessions/:id", "destination": "/api/sessions?kind=one&id=:id" },
-    { "source": "/((?!api/|static/|assets/).*)", "destination": "/index.html" }
+    { "source": "/privacy", "destination": "/privacy.html" },
+    { "source": "/terms", "destination": "/terms.html" },
+    { "source": "/((?!api/|static/|assets/|privacy$|terms$|privacy\\.html$|terms\\.html$).*)", "destination": "/index.html" }
   ]
 }
