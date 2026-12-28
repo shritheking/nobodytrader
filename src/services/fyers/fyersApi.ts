@@ -37,10 +37,9 @@ export interface FyersSymbolItem {
   supported: boolean;
 }
 
-function adminHeaders(): HeadersInit {
+function jsonHeaders(): HeadersInit {
   return {
     'Content-Type': 'application/json',
-    'x-admin-role': 'admin',
   };
 }
 
@@ -61,35 +60,43 @@ export async function saveFyersCredentials(payload: {
 }): Promise<FyersStatusResponse> {
   const res = await fetch('/api/fyers/credentials', {
     method: 'POST',
-    headers: adminHeaders(),
+    credentials: 'include',
+    headers: jsonHeaders(),
     body: JSON.stringify(payload),
   });
   return (await res.json()) as FyersStatusResponse;
 }
 
-export async function getFyersAuthUrl(): Promise<{ ok: boolean; auth_url?: string; error?: string }> {
-  const res = await fetch('/api/fyers/auth-url', { headers: adminHeaders() });
-  return (await res.json()) as { ok: boolean; auth_url?: string; error?: string };
+export async function getFyersAuthUrl(): Promise<{ ok: boolean; auth_url?: string; state?: string; error?: string }> {
+  const res = await fetch('/api/fyers/auth-url', { credentials: 'include' });
+  return (await res.json()) as { ok: boolean; auth_url?: string; state?: string; error?: string };
 }
 
-export async function exchangeFyersAuthCode(auth_code: string): Promise<FyersStatusResponse> {
+export async function exchangeFyersAuthCode(
+  auth_code: string,
+  state?: string
+): Promise<FyersStatusResponse> {
   const res = await fetch('/api/fyers/callback', {
     method: 'POST',
-    headers: adminHeaders(),
-    body: JSON.stringify({ auth_code }),
+    credentials: 'include',
+    headers: jsonHeaders(),
+    body: JSON.stringify(state ? { auth_code, state } : { auth_code }),
   });
   return (await res.json()) as FyersStatusResponse;
 }
 
 export async function verifyFyersApi(): Promise<FyersStatusResponse> {
-  const res = await fetch('/api/fyers/verify', { method: 'POST' });
+  const res = await fetch('/api/fyers/verify', {
+    method: 'POST',
+    credentials: 'include',
+  });
   return (await res.json()) as FyersStatusResponse;
 }
 
 export async function reconnectFyersApi(): Promise<FyersStatusResponse> {
   const res = await fetch('/api/fyers/reconnect', {
     method: 'POST',
-    headers: adminHeaders(),
+    credentials: 'include',
   });
   return (await res.json()) as FyersStatusResponse;
 }
@@ -97,7 +104,7 @@ export async function reconnectFyersApi(): Promise<FyersStatusResponse> {
 export async function disconnectFyersApi(): Promise<FyersStatusResponse> {
   const res = await fetch('/api/fyers/disconnect', {
     method: 'POST',
-    headers: adminHeaders(),
+    credentials: 'include',
   });
   return (await res.json()) as FyersStatusResponse;
 }

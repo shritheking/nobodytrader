@@ -1,6 +1,5 @@
 import React, { createContext, useContext, useState } from 'react';
 import {
-  DEMO_CREDENTIALS,
   INITIAL_ANNOUNCEMENTS,
   INITIAL_CHALLENGES,
   INITIAL_CHAT_MESSAGES,
@@ -102,7 +101,9 @@ const PlatformContext = createContext<PlatformContextValue | null>(null);
 
 export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [users, setUsers] = useState<UserProfile[]>(INITIAL_USERS);
-  const [currentUserId, setCurrentUserId] = useState<string | null>('usr-member-1');
+  const [currentUserId, setCurrentUserId] = useState<string | null>(
+    import.meta.env.DEV ? 'usr-member-1' : null
+  );
   const [notifications, setNotifications] = useState({
     sessionAlerts: true,
     killzoneAlerts: true,
@@ -125,29 +126,15 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const currentUser = users.find((u) => u.id === currentUserId) ?? null;
   const role: UserRole = currentUser ? currentUser.role : 'visitor';
 
-  const loginWithCredentials = (email: string, password: string) => {
-    const normalized = email.trim().toLowerCase();
-    if (
-      normalized === DEMO_CREDENTIALS.member.email &&
-      password === DEMO_CREDENTIALS.member.password
-    ) {
-      setCurrentUserId('usr-member-1');
-      return { ok: true };
-    }
-    if (
-      normalized === DEMO_CREDENTIALS.admin.email &&
-      password === DEMO_CREDENTIALS.admin.password
-    ) {
-      setCurrentUserId('usr-admin-1');
-      return { ok: true };
-    }
+  const loginWithCredentials = (_email: string, _password: string) => {
     return {
       ok: false,
-      error: 'Invalid credentials. Use the labeled Demo Credentials below to sign in.',
+      error: 'Hardcoded demo login is disabled. Sign in through the server-backed /api/auth/login endpoint.',
     };
   };
 
   const loginAsDemoRole = (targetRole: 'member' | 'admin') => {
+    if (!import.meta.env.DEV) return;
     setCurrentUserId(targetRole === 'admin' ? 'usr-admin-1' : 'usr-member-1');
   };
 

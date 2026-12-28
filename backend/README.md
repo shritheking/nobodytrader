@@ -47,6 +47,28 @@ Correctness behaviour:
 The FYERS endpoints (`/api/market/*`, `/api/fyers/*`, `/ws/market-data`)
 are unchanged; their candle normalizer now also drops invalid OHLC rows.
 
+## Live HTML charts and sessions
+
+These endpoints back the live UI in `pipforge_trading_chart_v7.html`:
+Charts (`#chart`) and Sessions (`#sessions`). Other views are unchanged.
+
+SQLite file: `WORKSPACE_DB_PATH` (default `backend/workspace.db`). Give
+the FastAPI host a persistent disk. SQLite is not durable on Vercel;
+the matching `api/charts/*` and `api/sessions*` functions use KV.
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/market/candles?symbol=&timeframe=` | public | FYERS candles when connected, else delayed public candles in the chart's `{open,high,low,close,volume,time}` shape |
+| GET | `/api/market/quotes?symbols=` | public | FYERS quotes when connected, else delayed public quotes as `{n, v:{lp,chp}}` |
+| GET | `/api/fyers/status` | public | Existing FYERS status; disconnected is honest |
+| WS | `/ws/market-data` | public | FYERS ticks when the FastAPI host and FYERS are available |
+| GET | `/api/sessions` | public | Mentor sessions + market session Open/Closed cards |
+| GET | `/api/sessions/market` | public | Sydney/Tokyo/London/New York session clock |
+| POST | `/api/sessions/{id}/reserve` | public | Persist a Reserve seat action |
+
+If live FYERS data is unavailable the charts responses set `"sample"` or
+`"delayed"` and a note; they do not claim the feed is live.
+
 ## Auth backend (login / signup)
 
 `services/auth_service.py` + `api/routes/auth.py`. Users and sessions in
