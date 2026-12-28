@@ -121,6 +121,8 @@ export async function communityKv(command) {
       const msgJson = String(rest[3] || "{}");
       const msgId = String(rest[4] || "");
       const maxLen = Math.max(1, Number(rest[5]) || 1000);
+      // Single atomic RPC persists workspace_kv record, trims channel list,
+      // AND mirrors non-seed messages into public.community_messages in one transaction.
       const evicted = await supa.commPushAndTrimAtomic({
         listKey: `${LIST_PREFIX}${listKey}`,
         msgKey: `${KV_PREFIX}${msgKey}`,
@@ -128,7 +130,6 @@ export async function communityKv(command) {
         msgId,
         maxLen,
       });
-      await mirrorCommunityMessage(msgJson);
       return evicted;
     }
     if (numKeys === 1 && script.includes("DEL")) {

@@ -104,7 +104,8 @@ try {
     assert.deepEqual(evDup, []);
     assert.deepEqual(ev3, ["m1"]);
     assert.deepEqual(kv.get("nt:comm_list:nt:comm:ch:general"), ["m2", "m3"]);
-    assert.equal(mirrored.every((m) => m.p_author_id === "u-real-1"), true);
+    // Phase 2A: mirroring happens inside nt_comm_push_and_trim (0 extra client RPCs)
+    assert.equal(mirrored.length, 0);
 
     // Concurrent sends
     await Promise.all(
