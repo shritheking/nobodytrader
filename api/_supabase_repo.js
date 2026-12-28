@@ -763,6 +763,19 @@ export async function kvSremAtomic(key, members, opts) {
   return Number(data || 0);
 }
 
+export async function commPreflightAtomic({ rlKey, rlMax, rlWindowSec, dedupKey = "", seqKey }, opts) {
+  const db = await resolveDb(opts);
+  const { data, error } = await db.rpc("nt_comm_preflight", {
+    p_rl_key: String(rlKey || ""),
+    p_rl_max: Math.max(1, Number(rlMax) || 15),
+    p_rl_window_sec: Math.max(1, Number(rlWindowSec) || 30),
+    p_dedup_key: String(dedupKey || ""),
+    p_seq_key: String(seqKey || ""),
+  });
+  if (error) throw wrapDbError("commPreflightAtomic", error);
+  return data || { allowed: false, existingId: null, existingMsg: null, seq: null };
+}
+
 export async function commPushAndTrimAtomic({ listKey, msgKey, msgValue, msgId, maxLen }, opts) {
   const db = await resolveDb(opts);
   const { data, error } = await db.rpc("nt_comm_push_and_trim", {
