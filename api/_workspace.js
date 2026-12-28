@@ -443,6 +443,22 @@ export function authPayload(req) {
 export async function currentUser(req) {
   const payload = authPayload(req);
   if (!payload?.jti || !payload?.email) return null;
+  if (String(process.env.DATA_BACKEND || "").trim().toLowerCase() === "supabase") {
+    const { supabaseAuthKv } = await import("./_auth_supa_store.js");
+    const [sessionRaw, userRaw] = await Promise.all([
+      supabaseAuthKv(["GET", `nt:session:${payload.jti}`]),
+      supabaseAuthKv(["GET", `nt:user:${payload.email}`]),
+    ]);
+    if (!sessionRaw || !userRaw) return null;
+    const user = JSON.parse(userRaw);
+    if (user.status === "suspended" || user.emailVerified === false || payload.tv !== user.tokenVersion) return null;
+    const wanted = roleForEmail(user.email);
+    if (user.role !== wanted) {
+      user.role = wanted;
+      await supabaseAuthKv(["SET", `nt:user:${user.email}`, JSON.stringify(user)]);
+    }
+    return user;
+  }
   if (!kvConfigured()) return null;
   const [sessionRaw, userRaw] = await Promise.all([
     kv(["GET", `nt:session:${payload.jti}`]),

@@ -10,15 +10,33 @@ import {
   bodyErrorResponse,
   cors,
   currentUser,
-  kv,
+  kv as redisKv,
   kvConfigured,
-  kvMget,
+  kvMget as redisKvMget,
   notConfigured,
   randomUUID,
   readBody,
   requireTrustedOrigin,
-  withKvLock,
+  withKvLock as redisWithKvLock,
 } from "./_workspace.js";
+import { dbConfigured, dbNotConfiguredResponse } from "./_db.js";
+import { communityKv, communityKvMget, withCommunityLock } from "./_community_supa_store.js";
+
+function useSupabaseBackend() {
+  return String(process.env.DATA_BACKEND || "").trim().toLowerCase() === "supabase";
+}
+
+function kv(command) {
+  return useSupabaseBackend() ? communityKv(command) : redisKv(command);
+}
+
+function kvMget(keys) {
+  return useSupabaseBackend() ? communityKvMget(keys) : redisKvMget(keys);
+}
+
+function withKvLock(lockKey, fn, opts) {
+  return useSupabaseBackend() ? withCommunityLock(lockKey, fn) : redisWithKvLock(lockKey, fn, opts);
+}
 
 export const config = { api: { bodyParser: false } };
 
@@ -928,21 +946,42 @@ export default async function handler(req, res) {
   const reqStart = performance.now();
   cors(res, req);
   if (req.method === "OPTIONS") return res.status(204).end();
-  if (!kvConfigured()) return notConfigured(res);
+  if (useSupabaseBackend()) {
+    if (!dbConfigured()) return dbNotConfiguredResponse(res);
+  } else if (!kvConfigured()) {
+    return notConfigured(res);
+  }
   if (!requireTrustedOrigin(req, res)) return;
 
-  const user = await currentUser(req);
-  if (!user) {
-    return res.status(401).json({ ok: false, error: "unauthorized", message: "Sign in to access Community." });
-  }
+  let user;
+  let ban;
+  let role;
+  let mute;
+  let membershipRaw;
+  try {
+    user = await currentUser(req);
+    if (!user) {
+      return res.status(401).json({ ok: false, error: "unauthorized", message: "Sign in to access Community." });
+    }
 
-  const [ban, role, mute, membershipRaw] = await Promise.all([
-    getBanRecord(user.id),
-    resolveCommunityRole(user),
-    getMuteRecord(user.id),
-    kv(["HGET", K_MEMBERSHIPS, user.id]),
-    ensureCommunitySeeded(),
-  ]);
+    [ban, role, mute, membershipRaw] = await Promise.all([
+      getBanRecord(user.id),
+      resolveCommunityRole(user),
+      getMuteRecord(user.id),
+      kv(["HGET", K_MEMBERSHIPS, user.id]),
+      ensureCommunitySeeded(),
+    ]);
+  } catch (err) {
+    console.error(
+      useSupabaseBackend() ? "[community:db_error]" : "[community:kv_error]",
+      String(err?.message || "unknown_error").slice(0, 80),
+    );
+    return res.status(502).json({
+      ok: false,
+      error: "store_unavailable",
+      message: "Community backend could not reach its store. Please try again.",
+    });
+  }
   const authMs = Math.round(performance.now() - reqStart);
   let membership = null;
   if (membershipRaw) {

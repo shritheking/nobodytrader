@@ -14,6 +14,15 @@
 import { createHmac, pbkdf2Sync, randomBytes, randomInt, timingSafeEqual, randomUUID, createHash, createPublicKey, createVerify } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { bodyErrorResponse, readBody, requireTrustedOrigin, roleForEmail, withKvLock } from "./_workspace.js";
+import { supabaseAuthKv, withSupabaseAuthLock } from "./_auth_supa_store.js";
+
+function useSupabaseBackend() {
+  return String(process.env.DATA_BACKEND || "").trim().toLowerCase() === "supabase";
+}
+
+function withAuthLock(lockKey, fn) {
+  return useSupabaseBackend() ? withSupabaseAuthLock(lockKey, fn) : withKvLock(lockKey, fn);
+}
 
 export const config = { api: { bodyParser: false } };
 
@@ -52,6 +61,11 @@ function googleAuthConfigured() {
 function missingEnv() {
   const missing = [];
   if (!process.env.AUTH_SECRET?.trim()) missing.push("AUTH_SECRET");
+  if (useSupabaseBackend()) {
+    if (!process.env.SUPABASE_URL?.trim()) missing.push("SUPABASE_URL");
+    if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) missing.push("SUPABASE_SERVICE_ROLE_KEY");
+    return missing;
+  }
   if (!process.env.KV_REST_API_URL?.trim()) missing.push("KV_REST_API_URL");
   if (!process.env.KV_REST_API_TOKEN?.trim()) missing.push("KV_REST_API_TOKEN");
   return missing;
@@ -60,6 +74,10 @@ function missingEnv() {
 const KV_RETRY_DELAYS_MS = [200, 500];
 
 async function kv(command) {
+  if (useSupabaseBackend()) {
+    // Explicit Supabase mode must never silently fall back to Redis.
+    return supabaseAuthKv(command);
+  }
   for (let attempt = 0; attempt <= KV_RETRY_DELAYS_MS.length; attempt += 1) {
     const r = await fetch(process.env.KV_REST_API_URL, {
       method: "POST",
@@ -604,7 +622,7 @@ export default async function handler(req, res) {
 
   if (action === "status") {
     return res.status(200).json({
-      ok: true, configured: missing.length === 0, provider: "vercel-kv",
+      ok: true, configured: missing.length === 0, provider: useSupabaseBackend() ? "supabase" : "vercel-kv",
       missing,
       message: missing.length === 0
         ? "Auth backend is ready."
@@ -1164,7 +1182,7 @@ export default async function handler(req, res) {
       }
 
       if (stateData.linkUserEmail && stateData.linkUserEmail === gUser.email) {
-        await withKvLock(`nt:lock:user:${gUser.email}`, async () => {
+        await withAuthLock(`nt:lock:user:${gUser.email}`, async () => {
           const freshRaw = await kv(["GET", `nt:user:${gUser.email}`]);
           const fresh = freshRaw ? JSON.parse(freshRaw) : existingUser;
           if (fresh.googleSub && fresh.googleSub !== gUser.sub) throw new Error("google_mismatch");
@@ -1232,7 +1250,7 @@ export default async function handler(req, res) {
       const consumed = await kv(["EVAL", CONSUME_LUA, "1", `nt:auth:glink:${linkToken}`]);
       if (!consumed) return fail(res, 400, "link_expired", "Google link request was already used.");
 
-      const linkedUser = await withKvLock(`nt:lock:user:${linkData.email}`, async () => {
+      const linkedUser = await withAuthLock(`nt:lock:user:${linkData.email}`, async () => {
         const fresh = JSON.parse(await kv(["GET", `nt:user:${linkData.email}`]));
         if (fresh.googleSub && fresh.googleSub !== linkData.sub) {
           throw new Error("google_mismatch");
