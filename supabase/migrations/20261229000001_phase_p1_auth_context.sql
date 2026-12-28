@@ -78,7 +78,11 @@ begin
       'totpEnabled', v_user.totp_enabled,
       'status', v_user.status,
       'avatarUrl', v_user.avatar_url,
-      'tokenVersion', coalesce((v_clean_meta->>'tokenVersion')::integer, 1)
+      'tokenVersion', case
+        when (v_clean_meta->>'tokenVersion') ~ '^[0-9]{1,9}$'
+          then (v_clean_meta->>'tokenVersion')::integer
+        else 1
+      end
     )
   );
 end;

@@ -51,6 +51,8 @@ try {
     assert.ok(sql.includes("passwordHash"));
     assert.ok(sql.includes("totpSecret"));
     assert.ok(sql.includes("recoveryHashes"));
+    assert.ok(/~ '\^\[0-9\]\{1,9\}\$'/.test(sql), "Expected defensive numeric regex guard on tokenVersion");
+    assert.ok(/else 1/.test(sql), "Expected tokenVersion default to 1");
   });
 
   await test("2. Valid session resolves in exactly 1 DB round trip with metadata & no secrets", async () => {
