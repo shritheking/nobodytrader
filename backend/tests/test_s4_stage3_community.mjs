@@ -133,6 +133,14 @@ function installSupabaseMock() {
       }
     }
 
+    if (p === "/rest/v1/rpc/nt_get_auth_context") {
+      const owner = body.p_jti === ADMIN.jti ? ADMIN : MEMBER;
+      return jsonResp({
+        session: { jti: body.p_jti, userId: owner.id, expiresAt: new Date(Date.now() + 3600_000).toISOString() },
+        user: { id: owner.id, email: owner.email, name: owner.name, role: owner.role, status: "active", emailVerified: true, tokenVersion: 1, tier: "Free" },
+      });
+    }
+
     if (p === "/rest/v1/rpc/nt_kv_hset") {
       const cur = kvStore.get(body.p_key) || {};
       kvStore.set(body.p_key, { ...cur, ...(body.p_fields || {}) });

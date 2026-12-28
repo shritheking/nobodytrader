@@ -145,6 +145,16 @@ export async function createUserSession({ jti, userId, expiresAt }, opts) {
   return data;
 }
 
+export async function getAuthContextAtomic(jti, email, opts) {
+  const db = await resolveDb(opts);
+  const { data, error } = await db.rpc("nt_get_auth_context", {
+    p_jti: String(jti || ""),
+    p_email: String(email || "").trim().toLowerCase(),
+  });
+  if (error) throw wrapDbError("getAuthContextAtomic", error);
+  return data && data.session && data.user ? data : null;
+}
+
 export async function getUserSession(jti, opts) {
   const db = await resolveDb(opts);
   const { data, error } = await db

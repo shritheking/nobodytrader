@@ -205,6 +205,15 @@ try {
           return jsonResp(rows, 200);
         }
 
+        if (p === "/rest/v1/rpc/nt_get_auth_context") {
+          const jtiEq = body.p_jti;
+          const owner = jtiEq === TEST_USER.jti ? TEST_USER : jtiEq === TEST_USER2.jti ? TEST_USER2 : TEST_ADMIN;
+          return jsonResp({
+            session: { jti: jtiEq, userId: owner.id, expiresAt: new Date(Date.now() + 3600_000).toISOString() },
+            user: { id: owner.id, email: owner.email, name: owner.name, role: owner.role, status: "active", emailVerified: true, tokenVersion: 1 },
+          }, 200);
+        }
+
         if (p === "/rest/v1/rpc/nt_kv_incr") {
           const next = (rlCounts.get(body.p_key) || 0) + 1;
           rlCounts.set(body.p_key, next);
