@@ -89,18 +89,26 @@ export function kvConfigured() {
   return Boolean(process.env.KV_REST_API_URL?.trim() && process.env.KV_REST_API_TOKEN?.trim());
 }
 
+const KV_RETRY_DELAYS_MS = [200, 500];
+
 export async function kv(command) {
-  const r = await fetch(process.env.KV_REST_API_URL, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${process.env.KV_REST_API_TOKEN}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(command),
-  });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok || data.error) throw new Error(`KV request failed (HTTP ${r.status})`);
-  return data.result;
+  for (let attempt = 0; attempt <= KV_RETRY_DELAYS_MS.length; attempt += 1) {
+    const r = await fetch(process.env.KV_REST_API_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${process.env.KV_REST_API_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(command),
+    });
+    if (r.status === 429 && attempt < KV_RETRY_DELAYS_MS.length) {
+      await new Promise((resolve) => setTimeout(resolve, KV_RETRY_DELAYS_MS[attempt]));
+      continue;
+    }
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || data.error) throw new Error(`KV request failed (HTTP ${r.status})`);
+    return data.result;
+  }
 }
 
 export async function readBody(req, maxBytes = MAX_BODY_BYTES) {
