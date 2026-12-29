@@ -139,4 +139,64 @@ await test("realtime-token unavailable logs safe diagnostic without secrets", as
   assert.ok(h.events.logs.some((l) => l.includes("token_unavailable")));
 });
 
+await test("Read-only channel typing topic is NOT subscribed; writable channel typing topic IS subscribed", async () => {
+  const h = makeHarness();
+  h.ctx.connectSupabaseRealtime({
+    wsUrl: "wss://mock.supabase.co/realtime/v1/websocket",
+    token: SECRET_JWT,
+    expires: Date.now() + 3600000,
+    channels: ["announcements", "rules", "general"],
+    typingChannels: ["general"],
+  });
+  const ws = h.ctx.commRt.supaWs;
+  ws.onopen();
+  const joinedTopics = ws.sent.filter((f) => f.event === "phx_join").map((f) => f.topic);
+  assert.ok(joinedTopics.includes("realtime:nt:comm:announcements"));
+  assert.ok(joinedTopics.includes("realtime:nt:comm:rules"));
+  assert.ok(joinedTopics.includes("realtime:nt:comm:general"));
+  assert.ok(joinedTopics.includes("realtime:nt:comm:typing:general"));
+  assert.equal(joinedTopics.includes("realtime:nt:comm:typing:announcements"), false);
+  assert.equal(joinedTopics.includes("realtime:nt:comm:typing:rules"), false);
+});
+
+await test("Rejected secondary typing topic does NOT disable or disconnect Realtime; active message channel stays connected", async () => {
+  const h = makeHarness();
+  h.ctx.connectSupabaseRealtime({
+    wsUrl: "wss://mock.supabase.co/realtime/v1/websocket",
+    token: SECRET_JWT,
+    expires: Date.now() + 3600000,
+    channels: ["announcements", "general"],
+    typingChannels: ["general"],
+  });
+  const ws = h.ctx.commRt.supaWs;
+  ws.onopen();
+  ws.onmessage({ data: JSON.stringify({ event: "phx_reply", topic: "realtime:nt:comm:general", payload: { status: "ok" } }) });
+  assert.equal(h.ctx.commRt.connected, true);
+
+  // Permanent auth rejection on secondary typing topic MUST NOT kill the WebSocket
+  ws.onmessage({
+    data: JSON.stringify({
+      event: "phx_reply",
+      topic: "realtime:nt:comm:typing:announcements",
+      payload: { status: "error", response: { reason: "Unauthorized: You do not have permissions to read from this Channel topic" } },
+    }),
+  });
+  assert.equal(h.ctx.commRt.disabled, false);
+  assert.equal(ws.closed, false);
+  assert.equal(h.ctx.commRt.connected, true);
+  assert.equal(h.ctx.commRt.channels.has("nt:comm:general"), true);
+
+  // Genuine permanent auth rejection on ACTIVE message channel MUST still disable & disconnect
+  ws.onmessage({
+    data: JSON.stringify({
+      event: "phx_reply",
+      topic: "realtime:nt:comm:general",
+      payload: { status: "error", response: { reason: "Unauthorized: invalid token" } },
+    }),
+  });
+  assert.equal(h.ctx.commRt.disabled, true);
+  assert.equal(ws.closed, true);
+  assert.equal(h.ctx.commRt.connected, false);
+});
+
 console.log(`ALL ${passed} SR3A WEBSOCKET STATE TESTS PASSED`);
