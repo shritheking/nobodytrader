@@ -155,7 +155,7 @@ await test("SQL migration restricts realtime.messages strictly to authenticated 
   assert.match(sqlNoComments, /nt_channels/);
   assert.match(sqlNoComments, /nt_write_channels/);
   assert.match(sqlNoComments, /extension\s*=\s*'broadcast'/i);
-  assert.match(sqlNoComments, /realtime\.topic\(\)\s+like\s+'nt:comm:typing:%'/i);
+  assert.equal(/create policy[\s\S]*for insert/i.test(sqlNoComments), false, "Must be strictly subscribe-only (no client INSERT)");
   assert.equal(/\bto\s+(anon|public)\b/i.test(sqlNoComments), false, "Must never grant realtime policy to anon/public");
   assert.equal(/\b(create table|alter table public\.|drop table|truncate)\b/i.test(sqlNoComments), false, "Must not modify app tables");
 });
