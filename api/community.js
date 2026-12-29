@@ -1292,7 +1292,6 @@ export default async function handler(req, res) {
       const [seqRaw, typing] = await Promise.all([
         kv(["GET", K_SEQ]),
         getEphemeralTyping(channelId, user.id),
-        upsertMemberAndPresence(user, role, channelId, { tabId, state: tabState, skipMemberWrite: true }),
       ]);
       const currentSeq = Number(seqRaw || 0);
       if (sinceSeq > 0 && currentSeq === sinceSeq && !includeMembers) {
