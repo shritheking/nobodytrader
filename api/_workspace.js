@@ -506,14 +506,36 @@ function adminKeyBucket(req) {
   return `nt:rl:adminkey:${clientIp(req)}`;
 }
 
+function isSupabaseBackendFlag() {
+  return String(process.env.DATA_BACKEND || "").trim().toLowerCase() === "supabase";
+}
+
 export async function adminKeyLocked(req) {
-  const count = Number(await kv(["GET", adminKeyBucket(req)]) || 0);
+  const key = adminKeyBucket(req);
+  if (isSupabaseBackendFlag()) {
+    const { getWorkspaceKv } = await import("./_supabase_repo.js");
+    const entry = await getWorkspaceKv(key);
+    if (!entry) return false;
+    if (typeof entry === "object" && entry !== null) {
+      const exp = entry.exp;
+      if (exp !== null && exp !== undefined && Number(exp) <= Date.now()) return false;
+      return Number(entry.v ?? 0) >= 8;
+    }
+    return Number(entry) >= 8;
+  }
+  const count = Number(await kv(["GET", key]) || 0);
   return count >= 8;
 }
 
 export async function adminKeyLimited(req) {
-  const count = await kv(["INCR", adminKeyBucket(req)]);
-  if (count === 1) await kv(["EXPIRE", adminKeyBucket(req), 900]);
+  const key = adminKeyBucket(req);
+  if (isSupabaseBackendFlag()) {
+    const { kvIncrAtomic } = await import("./_supabase_repo.js");
+    const count = await kvIncrAtomic(key, 900);
+    return count > 8;
+  }
+  const count = await kv(["INCR", key]);
+  if (count === 1) await kv(["EXPIRE", key, 900]);
   return count > 8;
 }
 
