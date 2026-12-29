@@ -12,7 +12,7 @@ const ROOT = path.resolve(import.meta.dirname, "../..");
 const html = fs.readFileSync(path.join(ROOT, "pipforge_trading_chart_v7.html"), "utf8");
 
 assert.ok(
-  html.includes('cObj.on("attached",()=>{commRt.channels.add(full);if(cid===ch)pollCommunity()})'),
+  html.includes('cObj.on("attached",()=>{commRt.channels.add(full);if(cid===ch)pollCommunity(true)})'),
   "Active channel must trigger catch-up pollCommunity() upon reaching ATTACHED",
 );
 assert.ok(
@@ -20,7 +20,7 @@ assert.ok(
   "In-flight pollCommunity() must queue follow-up catch-up instead of dropping it",
 );
 assert.ok(
-  html.includes("if(commState.pollPending){commState.pollPending=false;pollCommunity()}"),
+  html.includes("if(commState.pollPending){commState.pollPending=false;pollCommunity(true)}"),
   "pollCommunity() finally block must drain pollPending",
 );
 

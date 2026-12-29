@@ -27,7 +27,7 @@ test("Send timeout is raised from 12,000ms to 20,000ms", () => {
 
 test("Aborted send enters Confirming state, triggers pollCommunity(), and reconciles by clientMsgId", () => {
   assert.ok(html.includes("if(res.aborted){optMsg._confirming=true;optMsg._optimistic=true;optMsg._failed=false;optMsg._retryPayload=payload;"));
-  assert.ok(html.includes("await pollCommunity()"));
+  assert.ok(html.includes("await pollCommunity(true)"));
   assert.ok(html.includes("const confirmed=(commState.messages[optMsg.channel]||[]).some(x=>x.clientMsgId===optMsg.clientMsgId&&!x._optimistic&&!x._failed);"));
   assert.ok(html.includes("if(confirmed){patchCommMessages(ch,false);return}"));
 });
