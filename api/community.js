@@ -10,15 +10,34 @@ import {
   bodyErrorResponse,
   cors,
   currentUser,
-  kv,
+  kv as redisKv,
   kvConfigured,
-  kvMget,
+  kvMget as redisKvMget,
   notConfigured,
   randomUUID,
   readBody,
   requireTrustedOrigin,
-  withKvLock,
+  withKvLock as redisWithKvLock,
 } from "./_workspace.js";
+import { dbConfigured, dbNotConfiguredResponse } from "./_db.js";
+import { communityKv, communityKvMget, withCommunityLock } from "./_community_supa_store.js";
+import { commPreflightAtomic } from "./_supabase_repo.js";
+
+function useSupabaseBackend() {
+  return String(process.env.DATA_BACKEND || "").trim().toLowerCase() === "supabase";
+}
+
+function kv(command) {
+  return useSupabaseBackend() ? communityKv(command) : redisKv(command);
+}
+
+function kvMget(keys) {
+  return useSupabaseBackend() ? communityKvMget(keys) : redisKvMget(keys);
+}
+
+function withKvLock(lockKey, fn, opts) {
+  return useSupabaseBackend() ? withCommunityLock(lockKey, fn) : redisWithKvLock(lockKey, fn, opts);
+}
 
 export const config = { api: { bodyParser: false } };
 
@@ -928,21 +947,42 @@ export default async function handler(req, res) {
   const reqStart = performance.now();
   cors(res, req);
   if (req.method === "OPTIONS") return res.status(204).end();
-  if (!kvConfigured()) return notConfigured(res);
+  if (useSupabaseBackend()) {
+    if (!dbConfigured()) return dbNotConfiguredResponse(res);
+  } else if (!kvConfigured()) {
+    return notConfigured(res);
+  }
   if (!requireTrustedOrigin(req, res)) return;
 
-  const user = await currentUser(req);
-  if (!user) {
-    return res.status(401).json({ ok: false, error: "unauthorized", message: "Sign in to access Community." });
-  }
+  let user;
+  let ban;
+  let role;
+  let mute;
+  let membershipRaw;
+  try {
+    user = await currentUser(req);
+    if (!user) {
+      return res.status(401).json({ ok: false, error: "unauthorized", message: "Sign in to access Community." });
+    }
 
-  const [ban, role, mute, membershipRaw] = await Promise.all([
-    getBanRecord(user.id),
-    resolveCommunityRole(user),
-    getMuteRecord(user.id),
-    kv(["HGET", K_MEMBERSHIPS, user.id]),
-    ensureCommunitySeeded(),
-  ]);
+    [ban, role, mute, membershipRaw] = await Promise.all([
+      getBanRecord(user.id),
+      resolveCommunityRole(user),
+      getMuteRecord(user.id),
+      kv(["HGET", K_MEMBERSHIPS, user.id]),
+      ensureCommunitySeeded(),
+    ]);
+  } catch (err) {
+    console.error(
+      useSupabaseBackend() ? "[community:db_error]" : "[community:kv_error]",
+      String(err?.message || "unknown_error").slice(0, 80),
+    );
+    return res.status(502).json({
+      ok: false,
+      error: "store_unavailable",
+      message: "Community backend could not reach its store. Please try again.",
+    });
+  }
   const authMs = Math.round(performance.now() - reqStart);
   let membership = null;
   if (membershipRaw) {
@@ -1606,23 +1646,55 @@ export default async function handler(req, res) {
       const hasMentions = text.includes("@");
 
       const preT0 = performance.now();
-      const [allowed, existingId, rawAtt, rRaw, membersMap, seqRaw] = await Promise.all([
-        checkRateLimit(user.id, "send", 15, 30),
-        dedupKey ? kv(["GET", dedupKey]) : Promise.resolve(null),
-        attachmentId ? kv(["GET", kAttachment(attachmentId)]) : Promise.resolve(null),
-        replyToId ? kv(["GET", kMsg(replyToId)]) : Promise.resolve(null),
-        hasMentions ? hgetallMap(K_MEMBERS) : Promise.resolve(null),
-        kv(["INCR", K_SEQ]),
-      ]);
+      let allowed;
+      let existingId;
+      let existingRaw = null;
+      let rawAtt;
+      let rRaw;
+      let membersMap;
+      let seqRaw;
+      if (useSupabaseBackend()) {
+        // Phase 2B: collapse rate-limit + dedup + seq into ONE atomic RPC.
+        const [pf, attRes, replyRes, memRes] = await Promise.all([
+          commPreflightAtomic({
+            rlKey: `nt:comm_kv:nt:comm:rl:send:${user.id}`,
+            rlMax: 15,
+            rlWindowSec: 30,
+            dedupKey: dedupKey ? `nt:comm_kv:${dedupKey}` : "",
+            seqKey: `nt:comm_kv:${K_SEQ}`,
+          }),
+          attachmentId ? kv(["GET", kAttachment(attachmentId)]) : Promise.resolve(null),
+          replyToId ? kv(["GET", kMsg(replyToId)]) : Promise.resolve(null),
+          hasMentions ? hgetallMap(K_MEMBERS) : Promise.resolve(null),
+        ]);
+        allowed = Boolean(pf?.allowed);
+        existingId = pf?.existingId || null;
+        if (pf?.existingMsg != null) {
+          existingRaw = typeof pf.existingMsg === "string" ? pf.existingMsg : JSON.stringify(pf.existingMsg);
+        }
+        rawAtt = attRes;
+        rRaw = replyRes;
+        membersMap = memRes;
+        seqRaw = pf?.seq ?? null;
+      } else {
+        [allowed, existingId, rawAtt, rRaw, membersMap, seqRaw] = await Promise.all([
+          checkRateLimit(user.id, "send", 15, 30),
+          dedupKey ? kv(["GET", dedupKey]) : Promise.resolve(null),
+          attachmentId ? kv(["GET", kAttachment(attachmentId)]) : Promise.resolve(null),
+          replyToId ? kv(["GET", kMsg(replyToId)]) : Promise.resolve(null),
+          hasMentions ? hgetallMap(K_MEMBERS) : Promise.resolve(null),
+          kv(["INCR", K_SEQ]),
+        ]);
+      }
       const preMs = Math.round(performance.now() - preT0);
 
       if (!allowed) {
         return res.status(429).json({ ok: false, error: "rate_limited", message: "You are sending messages too quickly. Please wait a moment." });
       }
       if (existingId) {
-        const existingRaw = await kv(["GET", kMsg(existingId)]);
-        if (existingRaw) {
-          return res.status(200).json({ ok: true, duplicate: true, message: publicMessage(JSON.parse(existingRaw)) });
+        const dupRaw = existingRaw || await kv(["GET", kMsg(existingId)]);
+        if (dupRaw) {
+          return res.status(200).json({ ok: true, duplicate: true, message: publicMessage(JSON.parse(dupRaw)) });
         }
       }
 

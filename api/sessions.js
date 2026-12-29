@@ -27,8 +27,102 @@ import {
   CHAT_SEED,
 } from "./_workspace.js";
 import { createMeetSpaceForUser, endMeetConferenceForUser } from "./google-meet.js";
+import { dbConfigured, dbNotConfiguredResponse } from "./_db.js";
+import * as supa from "./_supabase_repo.js";
 
 export const config = { api: { bodyParser: false } };
+
+function useSupabaseBackend() {
+  return String(process.env.DATA_BACKEND || "").trim().toLowerCase() === "supabase";
+}
+
+function fromDbSession(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    day: row.day || "",
+    title: row.title || "",
+    timeLabel: row.time_label || row.scheduled_at || "",
+    instructor: row.instructor || "Mr Nobody",
+    instructorRole: row.instructor_role || "",
+    category: row.category || "",
+    status: row.status || "UPCOMING",
+    scheduledAt: row.scheduled_at || "",
+    startTime: row.start_time || "",
+    durationMinutes: Number(row.duration_minutes || 60),
+    description: row.description || "",
+    requiredTier: row.required_tier || "Free",
+    hostUserId: row.host_user_id || "",
+    meetingProvider: row.meeting_provider === "google_meet" ? "google_meet" : "nobody_meet",
+    googleMeetUri: row.google_meet_uri || "",
+    googleMeetSpaceName: row.google_meet_space_name || "",
+    seatLimit: Number(row.seat_limit || 20),
+    seatsTaken: Number(row.seats_taken || 0),
+    recordingDuration: row.recording_duration || "",
+    createdAt: row.created_at || "",
+  };
+}
+
+function toDbSession(session) {
+  const startIso = session.startTime && Number.isFinite(Date.parse(session.startTime))
+    ? new Date(session.startTime).toISOString()
+    : null;
+  const hostId = session.hostUserId && session.hostUserId !== "admin" ? String(session.hostUserId) : null;
+  const validTiers = ["Free", "Pro", "VIP"];
+  const requiredTier = validTiers.includes(session.requiredTier) ? session.requiredTier : "Free";
+  const validStatuses = ["DEMO_STREAM", "UPCOMING", "LIVE", "COMPLETED", "CANCELLED", "ENDED", "EXPIRED"];
+  if (!validStatuses.includes(session.status)) {
+    throw new Error(`Invalid session status for DB: ${String(session.status || "")}`);
+  }
+  const dur = Math.round(Number(session.durationMinutes));
+  if (!Number.isFinite(dur) || dur < 5 || dur > 1440) {
+    throw new Error("Invalid session durationMinutes for DB (must be 5-1440)");
+  }
+  const limit = Math.round(Number(session.seatLimit));
+  if (!Number.isFinite(limit) || limit < 1 || limit > 1000) {
+    throw new Error("Invalid session seatLimit for DB (must be 1-1000)");
+  }
+  return {
+    id: String(session.id),
+    title: String(session.title || "").slice(0, 160),
+    day: String(session.day || "").slice(0, 12),
+    time_label: String(session.timeLabel || "").slice(0, 40),
+    instructor: String(session.instructor || "Mr Nobody").slice(0, 80),
+    instructor_role: String(session.instructorRole || "").slice(0, 80),
+    category: String(session.category || "").slice(0, 40),
+    status: session.status,
+    scheduled_at: String(session.scheduledAt || "").slice(0, 80),
+    start_time: startIso,
+    duration_minutes: dur,
+    description: String(session.description || "").slice(0, 2000),
+    required_tier: requiredTier,
+    host_user_id: hostId,
+    meeting_provider: session.meetingProvider === "google_meet" ? "google_meet" : "nobody_meet",
+    google_meet_uri: session.googleMeetUri || null,
+    google_meet_space_name: session.googleMeetSpaceName || null,
+    seat_limit: limit,
+    seats_taken: Math.max(0, Number(session.seatsTaken || 0)),
+    recording_duration: session.recordingDuration || null,
+  };
+}
+
+function isActiveMeetSession(session) {
+  return session?.meetingProvider === "google_meet"
+    && Boolean(session?.googleMeetUri)
+    && !["COMPLETED", "CANCELLED", "ENDED", "EXPIRED"].includes(session?.status);
+}
+
+function attachMeetForViewer(item, session, user, hasReservation) {
+  if (!isActiveMeetSession(session) || !user) return item;
+  const isHost = user.role === "mentor" && (!session.hostUserId || session.hostUserId === user.id);
+  if (user.role === "admin" || isHost || hasReservation) {
+    item.googleMeetUri = session.googleMeetUri;
+    if (user.role === "admin" || (user.role === "mentor" && session.hostUserId === user.id)) {
+      item.googleMeetSpaceName = session.googleMeetSpaceName || "";
+    }
+  }
+  return item;
+}
 
 const RESERVE_LUA = `
 if redis.call('EXISTS', KEYS[1]) == 1 then
@@ -217,11 +311,282 @@ export default async function handler(req, res) {
     return res.status(200).json({ ok: true, sessions: marketSessionsNow() });
   }
 
-  if (!kvConfigured() && kind !== "list" && kind !== "market") {
+  const supaMode = useSupabaseBackend();
+  if (supaMode && !dbConfigured()) {
+    // Explicit Supabase mode must never silently fall back to Redis.
+    return dbNotConfiguredResponse(res);
+  }
+  if (!supaMode && !kvConfigured() && kind !== "list" && kind !== "market") {
     return notConfigured(res);
   }
 
   try {
+    // -----------------------------------------------------------------------
+    // Stage 1: Explicit Supabase mode (DATA_BACKEND=supabase).
+    // Redis remains the strict default below; no silent fallback on DB errors.
+    // -----------------------------------------------------------------------
+    if (supaMode) {
+      if (kind === "mine") {
+        const user = await currentUser(req);
+        if (!user) return fail(res, 401, "unauthorized", "Please sign in to continue.");
+        const [rsvRows, sessionRows] = await Promise.all([
+          supa.listUserReservations(user.id),
+          supa.listMentorSessions(),
+        ]);
+        const sessionById = new Map(sessionRows.map((row) => [row.id, fromDbSession(row)]));
+        const reservations = rsvRows
+          .filter((r) => r.status === "active")
+          .map((r) => {
+            const session = sessionById.get(r.session_id) || {};
+            const item = publicReservation({
+              id: r.id,
+              sessionId: r.session_id,
+              user: String(user.name || "Trader").slice(0, 80),
+              status: r.status || "active",
+              createdAt: r.created_at,
+              title: session.title || "",
+              day: session.day || "",
+              timeLabel: session.timeLabel || "",
+            });
+            if (isActiveMeetSession(session)) item.googleMeetUri = session.googleMeetUri;
+            return item;
+          });
+        return res.status(200).json({ ok: true, reservations });
+      }
+
+      if (kind === "reserve") {
+        const user = await currentUser(req);
+        if (!user) return fail(res, 401, "unauthorized", "Please sign in to reserve a seat.");
+        const id = String(req.query?.id || "");
+        if (!id || id.length > 64) return fail(res, 422, "invalid_session", "Invalid session id.");
+        const limited = await supa.kvIncrAtomic(`nt:ephemeral:nt:rl:reserve:${user.id}`, 900);
+        if (limited > 20) return fail(res, 429, "rate_limited", "Too many reservation attempts. Please wait and try again.");
+        const sessionRow = await supa.getMentorSession(id);
+        if (!sessionRow) return fail(res, 404, "not_found", "Session not found.");
+        const session = fromDbSession(sessionRow);
+
+        if (req.method === "DELETE") {
+          const out = await supa.cancelReservation({ sessionId: id, userId: user.id });
+          if (!out?.ok) return fail(res, 404, "not_found", "No active reservation to cancel.");
+          return res.status(200).json({ ok: true, reservation: { sessionId: id, status: "cancelled" } });
+        }
+        if (req.method !== "POST") return fail(res, 405, "method_not_allowed", "Method not supported.");
+        if (session.status === "COMPLETED" || session.status === "CANCELLED") {
+          return fail(res, 409, "unavailable", "This session is no longer open for reservations.");
+        }
+        const reservationId = `rsv-${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+        const out = await supa.reserveSession({ sessionId: id, userId: user.id, reservationId });
+        if (out?.code === "duplicate") return fail(res, 409, "duplicate", "You already reserved a seat for this session.");
+        if (out?.code === "full") return fail(res, 409, "full", "This session is full.");
+        if (!out?.ok) return fail(res, 502, "store_unavailable", "Reservation could not be saved. Please try again.");
+        const reservation = {
+          id: out.reservation_id || reservationId,
+          sessionId: id,
+          user: String(user.name || "Trader").slice(0, 80),
+          status: "active",
+          createdAt: new Date().toISOString(),
+        };
+        return res.status(201).json({ ok: true, reservation: publicReservation(reservation) });
+      }
+
+      if (kind === "session-reservations") {
+        const user = await currentUser(req);
+        if (!user || !["admin", "mentor"].includes(user.role)) {
+          return fail(res, user ? 403 : 401, user ? "forbidden" : "unauthorized", "Mentor or administrator role required.");
+        }
+        const id = String(req.query?.id || "");
+        const [sessionRow, rsvRows] = await Promise.all([
+          supa.getMentorSession(id),
+          supa.listSessionReservations(id),
+        ]);
+        if (!sessionRow) return fail(res, 404, "not_found", "Session not found.");
+        const reservations = [];
+        for (const r of rsvRows) {
+          if (r.status !== "active") continue;
+          const u = await supa.getUserById(r.user_id).catch(() => null);
+          reservations.push(publicReservation({
+            id: r.id,
+            sessionId: r.session_id,
+            user: String(u?.name || "Trader").slice(0, 80),
+            status: r.status || "active",
+            createdAt: r.created_at,
+          }));
+        }
+        return res.status(200).json({ ok: true, reservations });
+      }
+
+      if (kind === "one") {
+        const id = String(req.query?.id || "");
+        const viewer = await currentUser(req);
+        if (req.method === "PATCH") {
+          const actor = await isMentorOrAdmin(req, viewer);
+          if (!actor) return fail(res, 403, "forbidden", "Mentor or administrator role required.");
+          const existingRow = await supa.getMentorSession(id);
+          if (!existingRow) return fail(res, 404, "not_found", "Session not found.");
+          const session = fromDbSession(existingRow);
+          if (actor.role !== "admin" && (!session.hostUserId || session.hostUserId !== actor.id)) {
+            return fail(res, 403, "forbidden", "You can only modify sessions you created.");
+          }
+          const body = await readBody(req);
+          if (body.status) {
+            const nextStatus = String(body.status).toUpperCase();
+            if (!["DEMO_STREAM", "UPCOMING", "LIVE", "COMPLETED", "CANCELLED", "ENDED"].includes(nextStatus)) {
+              return fail(res, 422, "invalid_status", "Invalid session status.");
+            }
+            session.status = nextStatus;
+          }
+          if (body.title !== undefined) {
+            const nextTitle = String(body.title || "").trim();
+            if (!nextTitle) return fail(res, 422, "invalid_title", "Session title cannot be empty.");
+            session.title = nextTitle.slice(0, 200);
+          }
+          if (body.day != null) session.day = String(body.day).slice(0, 12);
+          if (body.timeLabel != null) session.timeLabel = String(body.timeLabel).slice(0, 40);
+          if (body.scheduledAt != null) session.scheduledAt = String(body.scheduledAt).slice(0, 80);
+          if (body.startTime != null) {
+            if (body.startTime && !Number.isFinite(Date.parse(body.startTime))) {
+              return fail(res, 422, "invalid_schedule", "Enter a valid date and time.");
+            }
+            session.startTime = String(body.startTime).slice(0, 80);
+          }
+          if (body.durationMinutes != null) {
+            const dur = Number(body.durationMinutes);
+            if (!Number.isFinite(dur) || dur < 5 || dur > 1440) {
+              return fail(res, 422, "invalid_duration", "Duration must be between 5 and 1440 minutes.");
+            }
+            session.durationMinutes = Math.round(dur);
+          }
+          if (body.seatLimit != null) {
+            const nextLimit = Number(body.seatLimit);
+            if (!Number.isFinite(nextLimit) || nextLimit < 1 || nextLimit > 500) {
+              return fail(res, 422, "invalid_seat_limit", "Seat limit must be between 1 and 500.");
+            }
+            if (Math.round(nextLimit) < session.seatsTaken) {
+              return fail(res, 409, "seat_limit_conflict", `Seat limit cannot be below ${session.seatsTaken} reserved seats.`);
+            }
+            session.seatLimit = Math.round(nextLimit);
+          }
+          if (body.meetingProvider !== undefined) {
+            const nextProvider = String(body.meetingProvider || "").trim();
+            const curProvider = session.meetingProvider === "google_meet" ? "google_meet" : "nobody_meet";
+            if (nextProvider !== curProvider) {
+              return fail(res, 422, "provider_immutable", "Meeting provider cannot be changed after session creation.");
+            }
+          }
+          if (body.description != null) session.description = String(body.description).slice(0, 2000);
+          if (body.instructor != null) session.instructor = String(body.instructor).slice(0, 80);
+          if (body.category != null) session.category = String(body.category).slice(0, 40);
+
+          const savedRow = await supa.upsertMentorSession(toDbSession(session));
+          const updated = fromDbSession(savedRow);
+          if (updated.meetingProvider === "google_meet" && updated.googleMeetSpaceName) {
+            if (["CANCELLED", "COMPLETED", "ENDED"].includes(updated.status)) {
+              await endMeetConferenceForUser(actor, updated.googleMeetSpaceName).catch(() => null);
+            }
+          }
+          const item = publicSession(updated, updated.seatsTaken);
+          attachMeetForViewer(item, updated, viewer || actor, false);
+          return res.status(200).json({ ok: true, session: item });
+        }
+
+        const oneRow = await supa.getMentorSession(id);
+        if (!oneRow) return fail(res, 404, "not_found", "Session not found.");
+        const one = fromDbSession(oneRow);
+        let hasRsv = false;
+        if (viewer && isActiveMeetSession(one)) {
+          const mine = await supa.listUserReservations(viewer.id);
+          hasRsv = mine.some((r) => r.session_id === one.id && r.status === "active");
+        }
+        const item = publicSession(one, one.seatsTaken);
+        attachMeetForViewer(item, one, viewer, hasRsv);
+        return res.status(200).json({ ok: true, session: item });
+      }
+
+      if (req.method === "GET") {
+        const [sessionRows, viewer] = await Promise.all([
+          supa.listMentorSessions(),
+          currentUser(req),
+        ]);
+        const myRsvSet = new Set();
+        if (viewer && viewer.role !== "admin") {
+          const mine = await supa.listUserReservations(viewer.id);
+          for (const r of mine) {
+            if (r.status === "active") myRsvSet.add(r.session_id);
+          }
+        }
+        const sessions = sessionRows.map((row) => {
+          const s = fromDbSession(row);
+          const item = publicSession(s, s.seatsTaken);
+          attachMeetForViewer(item, s, viewer, myRsvSet.has(s.id));
+          return item;
+        });
+        return res.status(200).json({
+          ok: true,
+          persistent: true,
+          sessions,
+          market: marketSessionsNow(),
+        });
+      }
+
+      if (req.method === "POST") {
+        const actor = await isMentorOrAdmin(req);
+        if (!actor) return fail(res, 403, "forbidden", "Mentor or administrator role required.");
+        const body = await readBody(req);
+        const title = String(body.title || "").trim();
+        if (!title) return fail(res, 422, "invalid_title", "Enter a session title.");
+        const startTime = body.startTime ? String(body.startTime).slice(0, 80) : "";
+        if (startTime && !Number.isFinite(Date.parse(startTime))) {
+          return fail(res, 422, "invalid_schedule", "Enter a valid start date and time.");
+        }
+        const dur = body.durationMinutes != null ? Number(body.durationMinutes) : 90;
+        if (!Number.isFinite(dur) || dur < 5 || dur > 1440) {
+          return fail(res, 422, "invalid_duration", "Duration must be between 5 and 1440 minutes.");
+        }
+        const rawLimit = body.seatLimit != null ? Number(body.seatLimit) : 20;
+        if (!Number.isFinite(rawLimit) || rawLimit < 1) {
+          return fail(res, 422, "invalid_seat_limit", "Seat limit must be at least 1.");
+        }
+        const rawProvider = body.meetingProvider != null ? String(body.meetingProvider).trim() : "google_meet";
+        if (rawProvider !== "google_meet") {
+          return fail(res, 422, "invalid_provider", "Only Google Meet is supported for new sessions.");
+        }
+        const nextStatus = String(body.status || "UPCOMING").toUpperCase();
+        const spaceRes = await createMeetSpaceForUser(actor.id, { accessType: body.googleAccessType });
+        if (!spaceRes.ok) {
+          return fail(res, spaceRes.status || 502, spaceRes.error || "google_meet_error", spaceRes.message || "Could not create Google Meet space.");
+        }
+        const session = {
+          id: `ses-${randomUUID().replace(/-/g, "").slice(0, 10)}`,
+          day: String(body.day || "").slice(0, 12),
+          title: title.slice(0, 200),
+          timeLabel: String(body.timeLabel || body.scheduledAt || "").slice(0, 40),
+          instructor: String(body.instructor || actor.name || "Mr Nobody").slice(0, 80),
+          instructorRole: body.instructorRole || "Lead Institutional Mentor",
+          category: String(body.category || "Live Session").slice(0, 40),
+          status: ["DEMO_STREAM", "UPCOMING", "LIVE", "COMPLETED"].includes(nextStatus) ? nextStatus : "UPCOMING",
+          scheduledAt: String(body.scheduledAt || startTime || "").slice(0, 80),
+          startTime,
+          durationMinutes: Math.round(dur),
+          description: String(body.description || body.agenda || "").slice(0, 2000),
+          requiredTier: String(body.requiredTier || "Free").slice(0, 24),
+          seatLimit: Math.min(500, Math.round(rawLimit)),
+          seatsTaken: 0,
+          meetingProvider: "google_meet",
+          googleMeetUri: spaceRes.space.meetingUri,
+          googleMeetSpaceName: spaceRes.space.spaceName,
+          hostUserId: actor.id || "",
+          createdAt: new Date().toISOString(),
+        };
+        const savedRow = await supa.upsertMentorSession(toDbSession(session));
+        const saved = fromDbSession(savedRow);
+        const created = publicSession(saved, saved.seatsTaken);
+        created.googleMeetUri = saved.googleMeetUri;
+        created.googleMeetSpaceName = saved.googleMeetSpaceName;
+        return res.status(201).json({ ok: true, session: created });
+      }
+      return fail(res, 405, "method_not_allowed", "Method not supported.");
+    }
+
     if (kvConfigured()) await ensureSeeded();
 
     if (kind === "mine") {
@@ -525,7 +890,7 @@ export default async function handler(req, res) {
     if (err?.code === "lock_timeout") {
       return fail(res, 503, "lock_timeout", "Sessions service is temporarily busy. Please try again.");
     }
-    console.error("[sessions:kv_error]", String(err?.message || "unknown_error").slice(0, 80));
+    console.error(supaMode ? "[sessions:db_error]" : "[sessions:kv_error]", String(err?.message || "unknown_error").slice(0, 80));
     return fail(res, 502, "store_unavailable", "Sessions backend could not reach its store. Please try again.");
   }
 }

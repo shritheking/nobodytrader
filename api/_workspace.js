@@ -443,6 +443,24 @@ export function authPayload(req) {
 export async function currentUser(req) {
   const payload = authPayload(req);
   if (!payload?.jti || !payload?.email) return null;
+  if (String(process.env.DATA_BACKEND || "").trim().toLowerCase() === "supabase") {
+    const [{ getAuthContextAtomic }, { supabaseAuthKv }] = await Promise.all([
+      import("./_supabase_repo.js"),
+      import("./_auth_supa_store.js"),
+    ]);
+    // Single DB round trip (replaces ~4 separate session/user/meta calls).
+    // Never caches auth validity across requests.
+    const ctx = await getAuthContextAtomic(payload.jti, payload.email);
+    if (!ctx || !ctx.user) return null;
+    const user = ctx.user;
+    if (user.status === "suspended" || user.emailVerified === false || payload.tv !== user.tokenVersion) return null;
+    const wanted = roleForEmail(user.email);
+    if (user.role !== wanted) {
+      user.role = wanted;
+      await supabaseAuthKv(["SET", `nt:user:${user.email}`, JSON.stringify(user)]);
+    }
+    return user;
+  }
   if (!kvConfigured()) return null;
   const [sessionRaw, userRaw] = await Promise.all([
     kv(["GET", `nt:session:${payload.jti}`]),

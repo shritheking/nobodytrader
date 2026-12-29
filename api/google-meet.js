@@ -20,13 +20,27 @@ import {
   bodyErrorResponse,
   cors,
   currentUser,
-  kv,
+  kv as redisKv,
   kvConfigured,
   notConfigured,
   readBody,
   requireTrustedOrigin,
-  withKvLock,
+  withKvLock as redisWithKvLock,
 } from "./_workspace.js";
+import { dbConfigured, dbNotConfiguredResponse } from "./_db.js";
+import { gmeetKv, withGmeetLock } from "./_gmeet_supa_store.js";
+
+function useSupabaseBackend() {
+  return String(process.env.DATA_BACKEND || "").trim().toLowerCase() === "supabase";
+}
+
+function kv(command) {
+  return useSupabaseBackend() ? gmeetKv(command) : redisKv(command);
+}
+
+function withKvLock(lockKey, fn, opts) {
+  return useSupabaseBackend() ? withGmeetLock(lockKey, fn) : redisWithKvLock(lockKey, fn, opts);
+}
 
 export const config = { api: { bodyParser: false } };
 
@@ -532,7 +546,11 @@ export default async function handler(req, res) {
     return fail(res, 400, "invalid_action", "Unsupported Google Meet action.");
   }
 
-  if (!kvConfigured()) return notConfigured(res);
+  if (useSupabaseBackend()) {
+    if (!dbConfigured()) return dbNotConfiguredResponse(res);
+  } else if (!kvConfigured()) {
+    return notConfigured(res);
+  }
 
   const actor = await requireMentorOrAdmin(req, res);
   if (!actor) return;
