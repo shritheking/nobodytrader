@@ -96,10 +96,30 @@ export function issueSupabaseRealtimeToken({
   };
 }
 
-export async function publishSupabaseRealtimeEvent(ev) {
+const _cachedBroadcastConfig = { url: "", keyHash: "", endpoint: "", headers: null };
+
+async function getBroadcastTarget() {
   const supabaseUrl = String(process.env.SUPABASE_URL || "").trim().replace(/\/+$/, "");
   const serviceKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
-  if (!supabaseUrl || !serviceKey || !ev || !ev.channel) return false;
+  if (!supabaseUrl || !serviceKey) return null;
+  if (_cachedBroadcastConfig.url === supabaseUrl && _cachedBroadcastConfig.keyHash === serviceKey.length + ":" + serviceKey.slice(-6)) {
+    return _cachedBroadcastConfig;
+  }
+  _cachedBroadcastConfig.url = supabaseUrl;
+  _cachedBroadcastConfig.keyHash = serviceKey.length + ":" + serviceKey.slice(-6);
+  _cachedBroadcastConfig.endpoint = `${supabaseUrl}/realtime/v1/api/broadcast`;
+  _cachedBroadcastConfig.headers = {
+    apikey: serviceKey,
+    Authorization: `Bearer ${serviceKey}`,
+    "Content-Type": "application/json",
+    Connection: "keep-alive",
+  };
+  return _cachedBroadcastConfig;
+}
+
+export async function publishSupabaseRealtimeEvent(ev) {
+  const target = await getBroadcastTarget();
+  if (!target || !ev || !ev.channel) return false;
 
   const isTyping = ev.type === "typing";
   const topic = isTyping
@@ -119,26 +139,45 @@ export async function publishSupabaseRealtimeEvent(ev) {
   });
 
   const t0 = performance.now();
-  try {
-    const resp = await fetch(`${supabaseUrl}/realtime/v1/api/broadcast`, {
-      method: "POST",
-      headers: {
-        apikey: serviceKey,
-        Authorization: `Bearer ${serviceKey}`,
-        "Content-Type": "application/json",
-      },
-      body,
-      signal: AbortSignal.timeout(2500),
-    });
-    if (resp.ok) {
-      const ms = Math.round(performance.now() - t0);
-      if (ms > 400) console.log("[comm:perf]", JSON.stringify({ stage: "supa_rt_publish", type: eventName, ms }));
-      return true;
+  let lastStatus = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const resp = await fetch(target.endpoint, {
+        method: "POST",
+        headers: target.headers,
+        body,
+        signal: AbortSignal.timeout(2500),
+      });
+      if (resp.ok) {
+        const ms = Math.round(performance.now() - t0);
+        // Always log message broadcast latency (and slow non-message broadcasts) for exact SR1 measurements.
+        if (eventName === "message" || ms > 400) {
+          console.log("[comm:perf]", JSON.stringify({
+            stage: "supa_rt_publish",
+            type: eventName,
+            seq: ev.seq || 0,
+            attempts: attempt + 1,
+            ms,
+          }));
+        }
+        return true;
+      }
+      lastStatus = resp.status;
+      // Never retry permanent client/auth errors (4xx).
+      if (resp.status >= 400 && resp.status < 500) break;
+    } catch {
+      lastStatus = "network_error";
     }
-    console.log("[comm:perf]", JSON.stringify({ stage: "supa_rt_publish_failed", type: eventName, status: resp.status }));
-    return false;
-  } catch {
-    console.log("[comm:perf]", JSON.stringify({ stage: "supa_rt_publish_error", type: eventName }));
-    return false;
+    if (attempt === 0) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
   }
+  console.log("[comm:perf]", JSON.stringify({
+    stage: "supa_rt_publish_failed",
+    type: eventName,
+    seq: ev.seq || 0,
+    status: lastStatus,
+    ms: Math.round(performance.now() - t0),
+  }));
+  return false;
 }
