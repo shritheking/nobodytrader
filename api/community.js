@@ -20,6 +20,11 @@ import {
   withKvLock as redisWithKvLock,
 } from "./_workspace.js";
 import { dbConfigured, dbNotConfiguredResponse } from "./_db.js";
+import {
+  issueSupabaseRealtimeToken,
+  publishSupabaseRealtimeEvent,
+  realtimeProvider,
+} from "./_supa_realtime.js";
 import { communityKv, communityKvMget, withCommunityLock } from "./_community_supa_store.js";
 import { commPreflightAtomic } from "./_supabase_repo.js";
 
@@ -408,7 +413,7 @@ async function upsertMemberAndPresence(user, role, channelId, opts = {}) {
   }
   await Promise.all(writes);
   if (prevStatus !== nextStatus && opts.broadcast !== false) {
-    publishAblyEvent({
+    publishRealtimeEvent({
       seq: Date.now(),
       type: "presence",
       channel: "general",
@@ -441,7 +446,7 @@ async function removePresenceTab(userId, tabId) {
   const hasTabs = Object.keys(nextTabs).length > 0;
   if (!hasTabs) {
     await kv(["HDEL", K_PRESENCE, userId]);
-    publishAblyEvent({ seq: Date.now(), type: "presence", channel: "general", userId, status: "offline", online: false }).catch(() => {});
+    publishRealtimeEvent({ seq: Date.now(), type: "presence", channel: "general", userId, status: "offline", online: false }).catch(() => {});
     return { online: false, status: "offline" };
   }
   const nextPres = { ...prevPres, tabs: nextTabs };
@@ -641,6 +646,22 @@ async function publishAblyEvent(ev) {
   return false;
 }
 
+async function issueRealtimeToken(user, role) {
+  if (realtimeProvider() === "supabase") {
+    const channels = permittedChannelsFor(role, user.tier);
+    const writableChannels = channels.filter((id) => canWriteChannel(id, role, user.tier));
+    return issueSupabaseRealtimeToken({ user, role, channels, writableChannels });
+  }
+  return issueAblyToken(user, role);
+}
+
+async function publishRealtimeEvent(ev) {
+  if (realtimeProvider() === "supabase") {
+    return publishSupabaseRealtimeEvent(ev);
+  }
+  return publishAblyEvent(ev);
+}
+
 async function appendEvent(ev, opts = {}) {
   if (!opts.skipRedisEvent) {
     const raw = JSON.stringify(ev);
@@ -649,7 +670,7 @@ async function appendEvent(ev, opts = {}) {
       kv(["LTRIM", K_EVENTS, 0, EVENT_WINDOW - 1]),
     ]);
   }
-  runInBackground(publishAblyEvent(ev));
+  runInBackground(publishRealtimeEvent(ev));
 }
 
 function publicMessage(msg) {
@@ -1032,7 +1053,7 @@ export default async function handler(req, res) {
     if (!(await checkRateLimit(user.id, "rt_token", 20, 60))) {
       return res.status(429).json({ ok: false, error: "rate_limited", message: "Too many realtime token requests." });
     }
-    const rt = await issueAblyToken(user, role);
+    const rt = await issueRealtimeToken(user, role);
     if (!rt.enabled) {
       return res.status(200).json({
         ok: true,
@@ -1450,7 +1471,7 @@ export default async function handler(req, res) {
       }
       const isTyping = Boolean(body.typing);
       runInBackground(setEphemeralTyping(channelId, user, isTyping));
-      await publishAblyEvent({
+      await publishRealtimeEvent({
         seq: Date.now(),
         type: "typing",
         channel: channelId,
@@ -1790,7 +1811,7 @@ export default async function handler(req, res) {
       const persistMs = Math.round(performance.now() - persistT0);
 
       // Fire Ably publish immediately after durable persistence (never wait for metadata writes)
-      runInBackground(publishAblyEvent(evObj));
+      runInBackground(publishRealtimeEvent(evObj));
 
       const metaT0 = performance.now();
       await Promise.all([
