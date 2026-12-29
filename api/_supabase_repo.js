@@ -155,6 +155,16 @@ export async function getAuthContextAtomic(jti, email, opts) {
   return data && data.session && data.user ? data : null;
 }
 
+export async function getCommRequestContextAtomic(jti, email, opts) {
+  const db = await resolveDb(opts);
+  const { data, error } = await db.rpc("nt_get_comm_request_context", {
+    p_jti: String(jti || ""),
+    p_email: String(email || "").trim().toLowerCase(),
+  });
+  if (error) throw wrapDbError("getCommRequestContextAtomic", error);
+  return data && data.session && data.user ? data : null;
+}
+
 export async function getUserSession(jti, opts) {
   const db = await resolveDb(opts);
   const { data, error } = await db

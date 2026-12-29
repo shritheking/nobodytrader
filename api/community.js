@@ -7,6 +7,7 @@ import { createHmac } from "node:crypto";
 import { put as blobPut, get as blobGet } from "@vercel/blob";
 import { generateClientTokenFromReadWriteToken } from "@vercel/blob/client";
 import {
+  authPayload,
   bodyErrorResponse,
   cors,
   currentUser,
@@ -17,6 +18,7 @@ import {
   randomUUID,
   readBody,
   requireTrustedOrigin,
+  roleForEmail,
   withKvLock as redisWithKvLock,
 } from "./_workspace.js";
 import { dbConfigured, dbNotConfiguredResponse } from "./_db.js";
@@ -26,7 +28,7 @@ import {
   realtimeProvider,
 } from "./_supa_realtime.js";
 import { communityKv, communityKvMget, withCommunityLock } from "./_community_supa_store.js";
-import { commPreflightAtomic } from "./_supabase_repo.js";
+import { commPreflightAtomic, getCommRequestContextAtomic } from "./_supabase_repo.js";
 
 function useSupabaseBackend() {
   return String(process.env.DATA_BACKEND || "").trim().toLowerCase() === "supabase";
@@ -981,18 +983,79 @@ export default async function handler(req, res) {
   let mute;
   let membershipRaw;
   try {
-    user = await currentUser(req);
-    if (!user) {
-      return res.status(401).json({ ok: false, error: "unauthorized", message: "Sign in to access Community." });
-    }
+    if (useSupabaseBackend()) {
+      const payload = authPayload(req);
+      if (!payload?.jti || !payload?.email) {
+        return res.status(401).json({ ok: false, error: "unauthorized", message: "Sign in to access Community." });
+      }
+      const ctx = await getCommRequestContextAtomic(payload.jti, payload.email);
+      if (!ctx || !ctx.user) {
+        return res.status(401).json({ ok: false, error: "unauthorized", message: "Sign in to access Community." });
+      }
+      user = ctx.user;
+      if (user.status === "suspended" || user.emailVerified === false || payload.tv !== user.tokenVersion) {
+        return res.status(401).json({ ok: false, error: "unauthorized", message: "Sign in to access Community." });
+      }
+      const wantedRole = roleForEmail(user.email);
+      if (user.role !== wantedRole) {
+        user.role = wantedRole;
+        const { supabaseAuthKv } = await import("./_auth_supa_store.js");
+        await supabaseAuthKv(["SET", `nt:user:${user.email}`, JSON.stringify(user)]);
+      }
 
-    [ban, role, mute, membershipRaw] = await Promise.all([
-      getBanRecord(user.id),
-      resolveCommunityRole(user),
-      getMuteRecord(user.id),
-      kv(["HGET", K_MEMBERSHIPS, user.id]),
-      ensureCommunitySeeded(),
-    ]);
+      // Match resolveCommunityRole() semantics exactly
+      if (user.role === "admin" || user.role === "mentor") role = user.role;
+      else if (ctx.modRole === "moderator") role = "moderator";
+      else role = "member";
+
+      // Match getBanRecord() expiry semantics
+      if (ctx.banRaw) {
+        try {
+          const rec = JSON.parse(ctx.banRaw);
+          if (rec.expiresAt && Date.now() > Number(rec.expiresAt)) {
+            await kv(["HDEL", K_BANS, user.id]);
+            ban = null;
+          } else {
+            ban = rec;
+          }
+        } catch { ban = null; }
+      } else {
+        ban = null;
+      }
+
+      // Match getMuteRecord() expiry semantics
+      if (ctx.muteRaw) {
+        try {
+          const rec = JSON.parse(ctx.muteRaw);
+          if (rec.expiresAt && Date.now() > Number(rec.expiresAt)) {
+            await kv(["HDEL", K_MUTES, user.id]);
+            mute = null;
+          } else {
+            mute = rec;
+          }
+        } catch { mute = null; }
+      } else {
+        mute = null;
+      }
+
+      membershipRaw = ctx.membershipRaw || null;
+      if (!ctx.seeded) {
+        await ensureCommunitySeeded();
+      }
+    } else {
+      user = await currentUser(req);
+      if (!user) {
+        return res.status(401).json({ ok: false, error: "unauthorized", message: "Sign in to access Community." });
+      }
+
+      [ban, role, mute, membershipRaw] = await Promise.all([
+        getBanRecord(user.id),
+        resolveCommunityRole(user),
+        getMuteRecord(user.id),
+        kv(["HGET", K_MEMBERSHIPS, user.id]),
+        ensureCommunitySeeded(),
+      ]);
+    }
   } catch (err) {
     console.error(
       useSupabaseBackend() ? "[community:db_error]" : "[community:kv_error]",
