@@ -160,6 +160,13 @@ export async function communityKv(command) {
   }
 
   if (op === "DEL") {
+    if (key.startsWith("nt:comm:mentions:")) {
+      await Promise.all([
+        supa.deleteWorkspaceKv(`${KV_PREFIX}${key}`),
+        supa.deleteWorkspaceKv(`${LIST_PREFIX}${key}`),
+      ]);
+      return 1;
+    }
     await supa.deleteWorkspaceKv(`${KV_PREFIX}${key}`);
     return 1;
   }
@@ -263,7 +270,7 @@ export async function communityKv(command) {
       for (const item of items) {
         try {
           const entry = JSON.parse(item);
-          if (entry?.messageId && entry?.channel) {
+          if (entry?.messageId && entry?.channel && !entry.read) {
             mirrors.push(observeMirror("mention", supa.createMention({
               targetUserId,
               messageId: String(entry.messageId),

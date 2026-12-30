@@ -106,6 +106,7 @@ function makeHarness() {
       const entry = intervals.find((x) => x.id === id);
       if (entry) entry.cleared = true;
     },
+    setTimeout: () => 1,
   });
 
   vm.runInContext(`${pollLine}\n${startPollLine}\n${stopPollLine}\n${restartPollLine}\n${hydrateLine}`, ctx);

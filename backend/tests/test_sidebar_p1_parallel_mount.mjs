@@ -58,6 +58,7 @@ function makeHarness({ membershipLoaded = false, membership = null, membershipRe
     hydrateLiveRoom: () => events.push("hydrateLiveRoom"),
     pollCommunity: () => events.push("pollCommunity"),
     go: () => events.push("go"),
+    setTimeout: () => 1,
   });
 
   vm.runInContext(hydrateLine, ctx);

@@ -830,9 +830,16 @@ async function computeUnread(userId, role, tier) {
     unread[id] = hasUnread ? 1 : 0;
     if (id === "announcements" && hasUnread) hasNewAnnouncement = true;
   });
+  const seenM = new Set();
   const mentions = (Array.isArray(mentionsRaw) ? mentionsRaw : []).map((r) => {
     try { return JSON.parse(r); } catch { return null; }
-  }).filter(Boolean);
+  }).filter((m) => {
+    if (!m) return false;
+    const key = m.messageId || m.id;
+    if (key && seenM.has(key)) return false;
+    if (key) seenM.add(key);
+    return true;
+  });
   const unreadMentions = mentions.filter((m) => !m.read).length;
   return { unread, hasNewAnnouncement, unreadMentions, mentions: mentions.slice(0, 20) };
 }
@@ -1561,13 +1568,21 @@ export default async function handler(req, res) {
         await withKvLock(`nt:comm:lock:mentions:${user.id}`, async () => {
           const rawM = await kv(["LRANGE", kMentions(user.id), 0, 49]);
           if (Array.isArray(rawM) && rawM.length) {
-            await kv(["DEL", kMentions(user.id)]);
-            for (const item of rawM.reverse()) {
+            const seenM = new Set();
+            const updated = [];
+            for (const item of rawM) {
               try {
                 const parsed = JSON.parse(item);
+                const key = parsed.messageId || parsed.id;
+                if (key && seenM.has(key)) continue;
+                if (key) seenM.add(key);
                 parsed.read = true;
-                await kv(["LPUSH", kMentions(user.id), JSON.stringify(parsed)]);
+                updated.push(JSON.stringify(parsed));
               } catch { /* ignore */ }
+            }
+            await kv(["DEL", kMentions(user.id)]);
+            if (updated.length) {
+              await kv(["LPUSH", kMentions(user.id), ...updated.reverse()]);
             }
           }
         });
