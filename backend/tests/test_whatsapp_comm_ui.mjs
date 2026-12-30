@@ -74,6 +74,11 @@ let passed = 0;
   const oldImgIdx = html.indexOf(".m-att-img{max-width:100%!important;height:auto}");
   assert.ok(waIdx > oldDesktopIdx && waIdx > oldImgIdx, "WhatsApp CSS overrides must come AFTER earlier .dms .m and .m-att-img rules");
   assert.ok(html.includes("${lpHtml}${att}") && html.includes("const commAnnHtml="), "Announcements must also render link previews and wrapped image fallback");
+  // Dark & Light WhatsApp Web theme tokens & doodle wallpaper
+  assert.ok(html.includes("--wa-bg:#0b141a") && html.includes("--wa-out:#005c4b") && html.includes("--wa-in:#202c33"), "Dark WhatsApp Web tokens required");
+  assert.ok(html.includes("--wa-bg:#efeae2") && html.includes("--wa-out:#d9fdd3") && html.includes("--wa-in:#ffffff"), "Light WhatsApp Web tokens required");
+  assert.ok(html.includes("background-image:var(--wa-wall)!important;background-repeat:repeat!important;"), "Repeating doodle wallpaper must apply to .dms");
+  assert.ok(html.includes(".dci #csd{background:var(--wa-accent)!important;"), "WhatsApp green send button required");
   passed++;
 }
 

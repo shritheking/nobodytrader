@@ -959,7 +959,7 @@ body:has(.dc,#sh.open,.nt-modal-bk,.comm-ctx.on,.comm-img-modal.on,.dc-prof-bk.o
 .m.me .m-av{display:none}
 .m-body{flex:1;min-width:0;word-break:break-word;background:var(--sf);border:1px solid var(--ln);border-radius:16px 16px 16px 4px;padding:8px 12px;color:var(--tx)}
 .m.m-grp:not(.me) .m-body{border-radius:6px 16px 16px 16px}
-.m.me .m-body{background:linear-gradient(135deg,#1d4ed8,#2563eb);border:0;color:#fff;border-radius:16px 16px 4px 16px;box-shadow:0 2px 8px rgba(37,99,235,.22)}
+.m.me .m-body{background:#005c4b;border:0;color:#e9edef;border-radius:10px 0 10px 10px;box-shadow:0 1px 1px rgba(0,0,0,.2)}
 .m.me.m-grp .m-body{border-radius:16px 6px 6px 16px}
 .m-hd{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:2px}
 .m-meta{display:flex;align-items:center;justify-content:flex-end;gap:4px;font-size:10.5px;color:var(--mu);margin-top:4px;line-height:1}
@@ -1190,34 +1190,61 @@ body.comm-pg .dc,body.fpg:has(.dc) .dc{height:calc(100dvh - var(--hh) - env(safe
 body.comm-pg .dcm,body.fpg:has(.dc) .dcm{padding-bottom:env(safe-area-inset-bottom,0px)!important}
 @media(max-width:800px){.comm-ctx{width:auto!important;left:10px!important;right:10px!important;bottom:calc(10px + env(safe-area-inset-bottom,0px));top:auto!important;max-width:none;max-height:calc(100dvh - 24px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));overflow-y:auto;border-radius:18px;padding:8px 10px calc(8px + env(safe-area-inset-bottom,0px))}.comm-srch{display:none}.comm-srch-toggle{display:grid}.dms{padding:10px 10px!important}.m{max-width:min(86%,328px)!important}.m.m-img-only{max-width:min(76%,260px)!important}.m-voice{min-width:156px!important;max-width:100%!important;width:100%;box-sizing:border-box}.m-vbar{min-width:2px}.m-acts{position:absolute;top:-12px;right:8px}}
 /* WhatsApp-style rich community message UI (final cascade override) */
+/* --- Complete WhatsApp Web Theme: Dark --- */
+:root,.dc{--wa-bg:#0b141a;--wa-panel:#111b21;--wa-bar:#202c33;--wa-in:#202c33;--wa-out:#005c4b;--wa-tx:#e9edef;--wa-mu:#8696a0;--wa-ln:rgba(255,255,255,.08);--wa-ic:#aebac1;--wa-link:#53bdeb;--wa-lp-in:#182229;--wa-lp-out:#025144;--wa-pill:#2a3942;--wa-accent:#00a884;--wa-tick:#53bdeb;--wa-wall:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cg fill='none' stroke='%23ffffff' stroke-opacity='0.048' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 28h22v14H25l-7 6z'/%3E%3Ccircle cx='86' cy='28' r='10'/%3E%3Cpath d='M82 28l3 3 6-6'/%3E%3Cpath d='M134 38l10-12 8 7 12-15'/%3E%3Crect x='22' y='80' width='22' height='16' rx='3'/%3E%3Cpath d='M22 84l11 6 11-6'/%3E%3Cpath d='M78 96l8-18 8 18z'/%3E%3Ccircle cx='144' cy='86' r='12'/%3E%3Cpath d='M140 89c2 3 6 3 8 0'/%3E%3Cpath d='M24 146c0-6 6-10 12-10s12 4 12 10'/%3E%3Crect x='76' y='132' width='20' height='22' rx='4'/%3E%3Cpath d='M82 140h8M82 146h5'/%3E%3Cpath d='M136 144l10-10 6 6 12-12'/%3E%3C/g%3E%3C/svg%3E")}
+/* --- Complete WhatsApp Web Theme: Light --- */
+[data-theme="light"],[data-theme="light"] .dc{--wa-bg:#efeae2;--wa-panel:#ffffff;--wa-bar:#f0f2f5;--wa-in:#ffffff;--wa-out:#d9fdd3;--wa-tx:#111b21;--wa-mu:#667781;--wa-ln:rgba(11,20,26,.09);--wa-ic:#54656f;--wa-link:#027eb5;--wa-lp-in:#f0f2f5;--wa-lp-out:#cbeec6;--wa-pill:#ffffff;--wa-accent:#00a884;--wa-tick:#53bdeb;--wa-wall:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cg fill='none' stroke='%235a5043' stroke-opacity='0.085' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 28h22v14H25l-7 6z'/%3E%3Ccircle cx='86' cy='28' r='10'/%3E%3Cpath d='M82 28l3 3 6-6'/%3E%3Cpath d='M134 38l10-12 8 7 12-15'/%3E%3Crect x='22' y='80' width='22' height='16' rx='3'/%3E%3Cpath d='M22 84l11 6 11-6'/%3E%3Cpath d='M78 96l8-18 8 18z'/%3E%3Ccircle cx='144' cy='86' r='12'/%3E%3Cpath d='M140 89c2 3 6 3 8 0'/%3E%3Cpath d='M24 146c0-6 6-10 12-10s12 4 12 10'/%3E%3Crect x='76' y='132' width='20' height='22' rx='4'/%3E%3Cpath d='M82 140h8M82 146h5'/%3E%3Cpath d='M136 144l10-10 6 6 12-12'/%3E%3C/g%3E%3C/svg%3E")}
+/* Layout, Wallpaper & Bars */
+.dc{background:var(--wa-panel)!important;color:var(--wa-tx)!important}
+.dcl,.dcr{background:var(--wa-panel)!important;border-color:var(--wa-ln)!important;color:var(--wa-tx)!important}
+.dcm{background-color:var(--wa-bg)!important}
+.dct{background:var(--wa-bar)!important;border-bottom:1px solid var(--wa-ln)!important;color:var(--wa-tx)!important}
+.dct button,.dct svg,.dct .ib,.dct .comm-srch-toggle{color:var(--wa-ic)!important}
+.comm-srch{background:var(--wa-pill)!important;color:var(--wa-tx)!important;border:1px solid var(--wa-ln)!important}
+.dms{background-color:var(--wa-bg)!important;background-image:var(--wa-wall)!important;background-repeat:repeat!important;background-size:180px 180px!important;padding:16px 18px 14px!important;gap:6px!important}
+/* Bubbles */
 .dms .m{width:fit-content;max-width:min(72%,480px)!important}
-.m-txt{overflow-wrap:anywhere}
-.m-txt a{color:var(--bl);text-decoration:underline;text-underline-offset:2px;overflow-wrap:anywhere}
-.m.me .m-txt a{color:#e0f2fe}
+.m:not(.me) .m-body{background:var(--wa-in)!important;color:var(--wa-tx)!important;border:1px solid var(--wa-ln)!important;border-radius:10px 10px 10px 2px!important;box-shadow:0 1px 1px rgba(0,0,0,.08)!important}
+.m.m-grp:not(.me) .m-body{border-radius:6px 10px 10px 6px!important}
+.m.me .m-body{background:var(--wa-out)!important;color:var(--wa-tx)!important;border:0!important;border-radius:10px 10px 2px 10px!important;box-shadow:0 1px 1px rgba(0,0,0,.1)!important}
+.m.me.m-grp .m-body{border-radius:10px 6px 6px 10px!important}
+.m-meta{color:var(--wa-mu)!important}
+.m.me .m-meta{color:var(--wa-mu)!important}
+.m.me .m-chk{color:var(--wa-tick)!important}
+.m.m-pending.me .m-chk{color:var(--wa-mu)!important}
+.comm-reply-q{background:var(--wa-lp-in)!important;border-left:3px solid var(--wa-accent)!important;color:var(--wa-tx)!important}
+.m.me .comm-reply-q{background:var(--wa-lp-out)!important}
+/* Bottom WhatsApp Composer */
+.dci{background:var(--wa-pill)!important;border:1px solid var(--wa-ln)!important;border-radius:24px!important;margin:6px 12px 10px!important;padding:5px 8px!important;box-shadow:0 1px 2px rgba(0,0,0,.06)!important}
+.dci input,.dci textarea{color:var(--wa-tx)!important;background:transparent!important}
+.dci input::placeholder,.dci textarea::placeholder{color:var(--wa-mu)!important}
+.dci button{color:var(--wa-ic)!important}
+.dci #csd{background:var(--wa-accent)!important;color:#fff!important;border-radius:999px!important;border:0!important}
+/* Text, Links & Rich Previews */
+.m-txt{overflow-wrap:anywhere;color:var(--wa-tx)}
+.m-txt a,.m.me .m-txt a{color:var(--wa-link)!important;text-decoration:underline;text-underline-offset:2px;overflow-wrap:anywhere}
 .comm-lp-list{display:flex;flex-direction:column;gap:6px;margin-top:6px;max-width:100%}
-.comm-lp{display:block;text-decoration:none;color:inherit;border-radius:12px;overflow:hidden;border:1px solid var(--ln);background:var(--sf2);max-width:310px;transition:border-color .15s}
-.m.me .comm-lp{background:rgba(15,23,42,.24);border-color:rgba(255,255,255,.22);color:#fff}
-.comm-lp:hover{border-color:var(--bl)}
+.comm-lp{display:block;text-decoration:none;color:var(--wa-tx)!important;border-radius:10px;overflow:hidden;border:1px solid var(--wa-ln);background:var(--wa-lp-in);max-width:310px;transition:border-color .15s}
+.m.me .comm-lp{background:var(--wa-lp-out);border-color:var(--wa-ln);color:var(--wa-tx)!important}
+.comm-lp:hover{border-color:var(--wa-accent)}
 .comm-lp-media{position:relative;width:100%;aspect-ratio:16/9;background:rgba(15,23,42,.18);overflow:hidden}
 .comm-lp-media img{width:100%;height:100%;object-fit:cover;display:block}
 .comm-lp-play{position:absolute;inset:0;display:grid;place-items:center;background:rgba(0,0,0,.22)}
 .comm-lp-play span{width:44px;height:44px;border-radius:50%;background:rgba(15,23,42,.78);color:#fff;display:grid;place-items:center;font-size:16px;padding-left:2px;box-shadow:0 4px 12px rgba(0,0,0,.35)}
 .comm-lp-info{padding:8px 10px;min-width:0}
-.comm-lp-dom{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--mu);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.m.me .comm-lp-dom{color:rgba(255,255,255,.78)}
+.comm-lp-dom{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--wa-mu);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .comm-lp-fav{width:14px;height:14px;border-radius:3px;flex:none}
-.comm-lp-ttl{font-size:12.5px;font-weight:600;line-height:1.35;margin-top:2px;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.comm-lp-ttl{font-size:12.5px;font-weight:600;line-height:1.35;margin-top:2px;color:var(--wa-tx);overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .comm-lp-ig-badge{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,#f58529,#dd2a7b,#8134af);color:#fff;display:grid;place-items:center;font-size:14px;font-weight:700;flex:none}
 .comm-lp-row{display:flex;align-items:center;gap:10px;padding:9px 10px;min-width:0}
-.comm-lp-url{font-size:11px;color:var(--mu);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px}
-.m.me .comm-lp-url{color:rgba(255,255,255,.74)}
-.m-att-wrap{position:relative;margin-top:4px;margin-bottom:4px;border-radius:12px;overflow:hidden;background:var(--sf2);max-width:min(320px,100%)}
-.m-att-wrap .m-att-img{margin:0!important;border:0!important;border-radius:12px!important;width:100%!important;max-width:100%!important;max-height:min(360px,55vh)!important;height:auto!important;object-fit:cover!important;display:block!important}
-.m-att-vid{width:100%;max-width:min(320px,100%);max-height:min(340px,50vh);border-radius:12px;display:block;background:#000}
+.comm-lp-url{font-size:11px;color:var(--wa-mu);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px}
+/* Images & Videos */
+.m-att-wrap{position:relative;margin-top:4px;margin-bottom:4px;border-radius:10px;overflow:hidden;background:var(--wa-lp-in);max-width:min(320px,100%)}
+.m-att-wrap .m-att-img{margin:0!important;border:0!important;border-radius:10px!important;width:100%!important;max-width:100%!important;max-height:min(360px,55vh)!important;height:auto!important;object-fit:cover!important;display:block!important}
+.m-att-vid{width:100%;max-width:min(320px,100%);max-height:min(340px,50vh);border-radius:10px;display:block;background:#000}
 .m-vid-dur{position:absolute;left:8px;bottom:8px;background:rgba(15,23,42,.78);color:#fff;font-size:11px;padding:2px 6px;border-radius:6px;pointer-events:none}
-.m-img-fallback{padding:14px 12px;font-size:12px;color:var(--mu);background:var(--sf2);border-radius:10px;border:1px dashed var(--ln);text-align:center}
-.m.me .m-img-fallback{color:rgba(255,255,255,.85);background:rgba(15,23,42,.25);border-color:rgba(255,255,255,.28)}
-@media(max-width:800px){.dms .m{max-width:88%!important}.comm-lp,.m-att-wrap,.m-att-vid{max-width:100%!important}}
+.m-img-fallback{padding:14px 12px;font-size:12px;color:var(--wa-mu);background:var(--wa-lp-in);border-radius:10px;border:1px dashed var(--wa-ln);text-align:center}
+@media(max-width:800px){.dms .m{max-width:88%!important}.dms{padding:12px 10px 10px!important}.comm-lp,.m-att-wrap,.m-att-vid{max-width:100%!important}.dci{margin:4px 8px 8px!important}}
 </style></head><body>
 <header><div class="bar"><a class="logo" href="#home"><img class="hl" width="38" height="38" decoding="async" alt="Mr Nobody Trader logo"><span>MR NOBODY <b>TRADER</b></span></a>
 <nav id="nav"></nav><div class="au" id="au"></div><button class="thm-btn" id="thm" aria-label="Toggle Light/Dark theme" title="Switch Light / Dark theme"><svg class="thm-dk" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg><svg class="thm-lt" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg></button><button class="hb" id="hb" aria-label="Menu"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button></div></header>
