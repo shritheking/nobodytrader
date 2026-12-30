@@ -49,31 +49,36 @@ passed++;
   passed++;
 }
 
-// 4. Single image (with fallback), multi-image grid, and video attachment (no autoplay)
+// 4. Single image (with fallback), 2/3/4/>4 image collages (+N overlay), and video attachment (play button, duration, no autoplay)
 {
   const img = ctx.commAttHtml({ id: "m1", text: "Caption", attachment: { kind: "image", url: "https://example.com/x.jpg" } });
-  assert.ok(img.includes("m-att-wrap") && img.includes("m-att-img") && img.includes("Image unavailable"));
+  assert.ok(img.includes("m-att-wrap") && img.includes("m-att-img") && img.includes('data-gidx="0"') && img.includes("Image unavailable"));
 
-  const grid = ctx.commAttHtml({
-    id: "m2",
-    text: "",
-    attachments: [
-      { kind: "image", url: "https://example.com/1.jpg" },
-      { kind: "image", url: "https://example.com/2.jpg" },
-    ],
-  });
-  assert.ok(grid.includes("m-att-grid"), "Multiple images must render inside .m-att-grid");
+  const g2 = ctx.commAttHtml({ id: "m2", text: "", attachments: [{ kind: "image", url: "https://example.com/1.jpg" }, { kind: "image", url: "https://example.com/2.jpg" }] });
+  assert.ok(g2.includes("m-att-grid m-att-n2"), "2 images must render inside .m-att-grid.m-att-n2");
 
-  const vid = ctx.commAttHtml({ id: "m3", text: "", attachment: { kind: "video", url: "https://example.com/v.mp4", durationSec: 42 } });
-  assert.ok(vid.includes("<video ") && vid.includes("preload=\"metadata\"") && vid.includes("0:42") && !vid.includes("autoplay"));
+  const g3 = ctx.commAttHtml({ id: "m3", text: "", attachments: [1, 2, 3].map((n) => ({ kind: "image", url: `https://example.com/${n}.jpg` })) });
+  assert.ok(g3.includes("m-att-grid m-att-n3"), "3 images must render balanced collage .m-att-n3");
+
+  const g4 = ctx.commAttHtml({ id: "m4", text: "", attachments: [1, 2, 3, 4].map((n) => ({ kind: "image", url: `https://example.com/${n}.jpg` })) });
+  assert.ok(g4.includes("m-att-grid m-att-n4") && !g4.includes("m-att-more"), "4 images must render 2x2 grid without +N badge");
+
+  const g6 = ctx.commAttHtml({ id: "m6", text: "", attachments: [1, 2, 3, 4, 5, 6].map((n) => ({ kind: "image", url: `https://example.com/${n}.jpg` })) });
+  assert.ok(g6.includes("m-att-grid m-att-n4") && g6.includes('<span class="m-att-more">+2</span>'), "6 images must show 2x2 grid with +2 overlay");
+
+  const vid = ctx.commAttHtml({ id: "mv", text: "", attachment: { kind: "video", url: "https://example.com/v.mp4", durationSec: 42 } });
+  assert.ok(vid.includes("<video ") && vid.includes('preload="metadata"') && vid.includes("m-vid-play") && vid.includes("0:42") && !vid.includes("autoplay"));
   passed++;
 }
 
-// 5. Image renders above caption in mh(), tight bubble wrapping (m-has-media), overlay timestamp, and _confirming signature preserved
+// 5. Image renders above caption in mh(), responsive desktop 420px / mobile 280px/78vw caps, lightbox zoom & gallery nav, and _confirming signature preserved
 assert.ok(html.includes("${hdr}${rq}${att}${m.text?"), "Media must render above caption inside same bubble");
 assert.ok(html.includes(".m.m-has-media .m-body{flex:0 1 auto;width:fit-content;max-width:100%;padding:3px!important;"), "Media bubble must hug media tightly without oversized blue padding");
-assert.ok(html.includes("@media(min-width:801px){.dms .m.m-has-media{max-width:min(326px,74%)!important}}"), "Desktop media bubbles must cap width tightly to prevent right-side gap");
-assert.ok(html.includes(".m-att-wrap .m-att-img{margin:0!important;border:0!important;border-radius:12px!important;width:100%!important;max-width:100%!important;"), "Single image must fill available bubble content width cleanly");
+assert.ok(html.includes("@media(min-width:801px){.dms .m.m-has-media{max-width:min(426px,74%)!important}}"), "Desktop media bubbles must cap width at 426px (420px preview + 3px padding each side)");
+assert.ok(html.includes("max-width:min(420px,100%)!important;min-height:0!important;max-height:420px!important;height:auto!important;object-fit:contain!important"), "Desktop image must scale proportionally up to 420x420 with object-fit:contain");
+assert.ok(html.includes(".m-att-wrap .m-att-img{max-width:min(280px,78vw)!important;max-height:320px!important}"), "Mobile image must cap at min(280px,78vw) x 320px");
+assert.ok(html.includes('id="commImgModalZoom"') && html.includes('id="commImgModalPrev"') && html.includes('id="commImgModalNext"') && html.includes('id="commImgModalCnt"'), "Lightbox must include zoom, prev/next, and counter controls");
+assert.ok(html.includes('ev.key==="Escape"') && html.includes('ev.key==="ArrowLeft"') && html.includes('ev.key==="ArrowRight"'), "Lightbox must support Escape and arrow keys");
 assert.ok(html.includes(".m.m-img-only:not(.m-failed) .m-meta{position:absolute;right:9px;bottom:8px;"), "Image-only message timestamp must float at bottom-right");
 assert.ok(html.includes('hasMedia?" m-has-media":""'), "mh() must tag media messages with m-has-media");
 assert.ok(html.includes("${m._optimistic?1:0}|${m._confirming?1:0}|${m._failed?1:0}|"), "_confirming signature preserved");
