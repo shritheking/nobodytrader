@@ -814,6 +814,15 @@ async function buildDirectory(searchQ = "") {
   return list;
 }
 
+function mentionDedupKey(m) {
+  if (!m || typeof m !== "object") return "";
+  if (m.messageId) return `msg:${m.messageId}`;
+  if (m.createdAt && m.fromName && m.preview != null) {
+    return `leg:${m.channel || ""}|${m.fromName}|${m.createdAt}|${m.preview}`;
+  }
+  return m.id ? `id:${m.id}` : "";
+}
+
 async function computeUnread(userId, role, tier) {
   const checks = Object.keys(CHANNELS).filter((id) => canReadChannel(id, role, tier));
   const [readMap, lastSeqs, mentionsRaw] = await Promise.all([
@@ -835,7 +844,7 @@ async function computeUnread(userId, role, tier) {
     try { return JSON.parse(r); } catch { return null; }
   }).filter((m) => {
     if (!m) return false;
-    const key = m.messageId || m.id;
+    const key = mentionDedupKey(m);
     if (key && seenM.has(key)) return false;
     if (key) seenM.add(key);
     return true;
@@ -1573,7 +1582,7 @@ export default async function handler(req, res) {
             for (const item of rawM) {
               try {
                 const parsed = JSON.parse(item);
-                const key = parsed.messageId || parsed.id;
+                const key = mentionDedupKey(parsed);
                 if (key && seenM.has(key)) continue;
                 if (key) seenM.add(key);
                 parsed.read = true;

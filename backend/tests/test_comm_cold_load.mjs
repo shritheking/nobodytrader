@@ -33,15 +33,15 @@ assert.ok(
   "Sequential LPUSH loop must be removed",
 );
 assert.ok(
-  api.includes("const key = parsed.messageId || parsed.id;"),
-  "mark-read must deduplicate repeated mention records by messageId/id",
+  api.includes("const key = mentionDedupKey(parsed);"),
+  "mark-read must deduplicate repeated mention records via mentionDedupKey",
 );
 passed++;
 
-// 4. computeUnread deduplicates mentions by messageId/id without dropping distinct messages
+// 4. computeUnread deduplicates mentions via mentionDedupKey without dropping distinct messages
 assert.ok(
-  api.includes("const seenM = new Set();") && api.includes("const key = m.messageId || m.id;"),
-  "computeUnread must deduplicate mentions by messageId/id",
+  api.includes("const seenM = new Set();") && api.includes("const key = mentionDedupKey(m);"),
+  "computeUnread must deduplicate mentions via mentionDedupKey",
 );
 // Behavior check: same messageId deduplicated, distinct messageIds kept
 const dedupe = (arr) => {
@@ -61,14 +61,14 @@ const sample = [
 assert.deepEqual(dedupe(sample).map((x) => x.messageId), ["m1", "m2"]);
 passed++;
 
-// 5. Background channel prefetch warms readable channels with skipUnread=1&skipPresence=1 after 1200ms
+// 5. Background channel prefetch warms readable channels immediately with skipUnread=1&skipPresence=1
 assert.ok(
-  html.includes("if(!commState._prefetchScheduled){commState._prefetchScheduled=true;setTimeout(()=>{") &&
+  html.includes("function prefetchReadableChannels(){") &&
     html.includes('const targets=["announcements","rules","general","setups","psychology"];') &&
     html.includes('if(commState.channelsLoaded&&commChMeta("signals").canRead)targets.push("signals");') &&
     html.includes("loadChannelMessages(cid,false,{bg:true})") &&
-    html.includes("},1200)}"),
-  "hydrateCommunity must schedule idle background prefetch only for readable channels",
+    html.includes('if(typeof prefetchReadableChannels==="function")prefetchReadableChannels()'),
+  "hydrateCommunity and loadCommunityChannels must trigger immediate readable channel prefetch",
 );
 passed++;
 
