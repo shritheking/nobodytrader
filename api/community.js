@@ -815,19 +815,21 @@ async function buildDirectory(searchQ = "") {
 }
 
 async function computeUnread(userId, role, tier) {
-  const readMap = await hgetallMap(kRead(userId));
+  const checks = Object.keys(CHANNELS).filter((id) => canReadChannel(id, role, tier));
+  const [readMap, lastSeqs, mentionsRaw] = await Promise.all([
+    hgetallMap(kRead(userId)),
+    checks.length ? kvMget(checks.map((id) => kChLastSeq(id))) : Promise.resolve([]),
+    kv(["LRANGE", kMentions(userId), 0, 49]),
+  ]);
   const unread = {};
   let hasNewAnnouncement = false;
-  const checks = Object.keys(CHANNELS).filter((id) => canReadChannel(id, role, tier));
-  const lastSeqs = await Promise.all(checks.map((id) => kv(["GET", kChLastSeq(id)])));
   checks.forEach((id, idx) => {
-    const chSeq = Number(lastSeqs[idx] || 0);
+    const chSeq = Number((Array.isArray(lastSeqs) ? lastSeqs[idx] : 0) || 0);
     const seenSeq = Number(readMap[id] || 0);
     const hasUnread = chSeq > seenSeq;
     unread[id] = hasUnread ? 1 : 0;
     if (id === "announcements" && hasUnread) hasNewAnnouncement = true;
   });
-  const mentionsRaw = await kv(["LRANGE", kMentions(userId), 0, 49]);
   const mentions = (Array.isArray(mentionsRaw) ? mentionsRaw : []).map((r) => {
     try { return JSON.parse(r); } catch { return null; }
   }).filter(Boolean);
@@ -1208,8 +1210,8 @@ export default async function handler(req, res) {
         return res.status(403).json({ ok: false, error: "forbidden", message: "No access to this channel." });
       }
       const results = [];
-      for (const chId of channelsToSearch) {
-        const { messages } = await loadChannelMessages(chId, 200);
+      const loaded = await Promise.all(channelsToSearch.map((chId) => loadChannelMessages(chId, 200)));
+      for (const { messages } of loaded) {
         for (const m of messages) {
           if (m.deletedAt) continue;
           if (`${m.text} ${m.authorName} ${m.authorHandle}`.toLowerCase().includes(q)) {
@@ -1254,16 +1256,20 @@ export default async function handler(req, res) {
       const rawLimit = Number(url.searchParams.get("limit"));
       const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(100, Math.floor(rawLimit))) : 50;
       const beforeId = String(url.searchParams.get("before") || "").trim();
+      const skipUnread = action === "messages" && (url.searchParams.get("skipUnread") === "1" || Boolean(beforeId));
+      const skipPresence = action === "messages" && (url.searchParams.get("skipPresence") === "1" || Boolean(beforeId));
 
       const [seqRaw, { messages, hasMore }, members, notif] = await Promise.all([
         kv(["GET", K_SEQ]),
         loadChannelMessages(channelId, limit, beforeId),
         action === "state" ? buildDirectory("") : Promise.resolve(undefined),
-        computeUnread(user.id, role, user.tier),
-        upsertMemberAndPresence(user, role, channelId),
+        skipUnread ? Promise.resolve(undefined) : computeUnread(user.id, role, user.tier),
+        skipPresence ? Promise.resolve(undefined) : upsertMemberAndPresence(user, role, channelId),
       ]);
       const seq = Number(seqRaw || 0);
-      await kv(["HSET", kRead(user.id), channelId, String(seq)]);
+      if (!beforeId && !skipUnread) {
+        await kv(["HSET", kRead(user.id), channelId, String(seq)]);
+      }
 
       return res.status(200).json({
         ok: true,
@@ -1276,7 +1282,7 @@ export default async function handler(req, res) {
           members,
           me: { id: user.id, name: user.name, handle: user.handle, role, roleLabel: displayRoleLabel(role), tier: user.tier || "Free", avatarUrl: user.avatarUrl || "", muted: Boolean(mute) },
         } : {}),
-        ...notif,
+        ...(notif || {}),
       });
     }
 
