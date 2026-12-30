@@ -77,4 +77,80 @@ assert.ok(html.includes('hasMedia?" m-has-media":""'), "mh() must tag media mess
 assert.ok(html.includes("${m._optimistic?1:0}|${m._confirming?1:0}|${m._failed?1:0}|"), "_confirming signature preserved");
 passed++;
 
-console.log(`PASS: test_media_message_ui (${passed}/5)`);
+// 6. Message ownership consistency (commMyId fallback to U.id/U.uid, outgoing vs incoming, signature re-render)
+{
+  const mhCtx = vm.createContext({
+    URL,
+    esc: (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"),
+    fmtDur: (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`,
+    fmtCommTs: () => "12:34",
+    voiceBarsHtml: () => "<span></span>",
+    mbCol: () => "#2563eb",
+    avHtml: () => '<div class="av"></div>',
+    COMM_ICO: { play: "▶", reply: "r", react: "e", more: "m", check: "✓", checks: "✓✓" },
+    COMM_REACT_EMOJIS: ["👍"],
+    commState: { me: null, reactOpenId: "" },
+    U: { id: "user-shri" },
+  });
+  vm.runInContext(
+    [
+      getVar("const safeCommUrl="),
+      getVar("const extractCommUrls="),
+      getVar("const parseYtId="),
+      getVar("const commLinkPreviewHtml="),
+      getVar("const commAttHtml="),
+      getVar("const fmtCommBody="),
+      getVar("const mh="),
+    ].join("\n"),
+    mhCtx,
+  );
+
+  const imgOut = {
+    id: "img1",
+    channel: "general",
+    userId: "user-shri",
+    authorName: "Shri Dharsan",
+    text: "",
+    createdAt: "2026-12-30T10:00:00Z",
+    attachment: { kind: "image", url: "https://example.com/chart.png" },
+  };
+  const imgIn = {
+    id: "img2",
+    channel: "general",
+    userId: "user-other",
+    authorName: "Alex Trader",
+    text: "Nice setup",
+    createdAt: "2026-12-30T10:01:00Z",
+    attachment: { kind: "image", url: "https://example.com/other.png" },
+  };
+  const imgOutCap = { ...imgOut, id: "img3", text: "EURUSD chart" };
+  const txtOut = { id: "txt1", channel: "general", userId: "user-shri", authorName: "Shri Dharsan", text: "Hello", createdAt: "2026-12-30T10:02:00Z" };
+
+  // Even when commState.me is still null, U.id fallback must identify outgoing messages immediately
+  const outHtmlNullMe = mhCtx.mh(imgOut);
+  assert.ok(outHtmlNullMe.includes('class="m me m-has-media m-img-only"'), "Outgoing image must get .me even before commState.me loads");
+  assert.equal(outHtmlNullMe.includes('class="m-hd"'), false, "Outgoing image must not render incoming sender-name header");
+  assert.ok(outHtmlNullMe.includes("✓✓"), "Outgoing image must render delivery double ticks");
+
+  // Once commState.me resolves, both outgoing and incoming match consistently
+  mhCtx.commState.me = { id: "user-shri" };
+  const outCapHtml = mhCtx.mh(imgOutCap);
+  assert.ok(outCapHtml.includes('class="m me m-has-media"') && !outCapHtml.includes("m-img-only"), "Outgoing image with caption must keep .me and not be m-img-only");
+  assert.ok(outCapHtml.includes("EURUSD chart") && outCapHtml.indexOf("m-att-img") < outCapHtml.indexOf("EURUSD chart"), "Caption must render below image inside same bubble");
+
+  const inHtml = mhCtx.mh(imgIn);
+  assert.ok(inHtml.includes('class="m m-has-media"') && !inHtml.includes('class="m me'), "Incoming image must remain left-aligned without .me");
+  assert.ok(inHtml.includes('class="m-hd"') && inHtml.includes("Alex Trader"), "Incoming image must show sender name header");
+  assert.equal(inHtml.includes("✓✓"), false, "Incoming image must not render outgoing ticks");
+
+  const txtOutHtml = mhCtx.mh(txtOut);
+  assert.ok(txtOutHtml.includes('class="m me"') && !txtOutHtml.includes("m-has-media"), "Text-only outgoing message remains unchanged");
+
+  // patchCommMessages signature must include ownership bit, and channels/poll must re-patch when ownership id changes
+  assert.ok(html.includes("|${isMeSig}|"), "patchCommMessages signature must include isMe bit");
+  assert.ok(html.includes("if(prevMeId!==nextMeId)patchCommMessages(ch,false);patchCommChrome();"), "loadCommunityChannels must re-patch messages if ownership id changed");
+  assert.ok(html.includes("const meChanged=prevMeId!==String("), "pollCommunity must detect ownership id changes");
+  passed++;
+}
+
+console.log(`PASS: test_media_message_ui (${passed}/6)`);
