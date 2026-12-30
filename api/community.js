@@ -1286,6 +1286,18 @@ export default async function handler(req, res) {
       if (!beforeId && !skipUnread) {
         await kv(["HSET", kRead(user.id), channelId, String(seq)]);
       }
+      const totalMs = Math.round(performance.now() - reqStart);
+      if (action === "messages" && totalMs > 400) {
+        console.log("[comm:perf]", JSON.stringify({
+          stage: "messages_slow",
+          channel: channelId,
+          authMs,
+          totalMs,
+          count: Array.isArray(messages) ? messages.length : 0,
+          skipUnread,
+          skipPresence,
+        }));
+      }
 
       return res.status(200).json({
         ok: true,
