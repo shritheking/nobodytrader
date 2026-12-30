@@ -30,20 +30,20 @@ import {
 import { communityKv, communityKvMget, withCommunityLock } from "./_community_supa_store.js";
 import { commPreflightAtomic, getCommRequestContextAtomic } from "./_supabase_repo.js";
 
-function useSupabaseBackend() {
+function isSupabaseBackend() {
   return String(process.env.DATA_BACKEND || "").trim().toLowerCase() === "supabase";
 }
 
 function kv(command) {
-  return useSupabaseBackend() ? communityKv(command) : redisKv(command);
+  return isSupabaseBackend() ? communityKv(command) : redisKv(command);
 }
 
 function kvMget(keys) {
-  return useSupabaseBackend() ? communityKvMget(keys) : redisKvMget(keys);
+  return isSupabaseBackend() ? communityKvMget(keys) : redisKvMget(keys);
 }
 
 function withKvLock(lockKey, fn, opts) {
-  return useSupabaseBackend() ? withCommunityLock(lockKey, fn) : redisWithKvLock(lockKey, fn, opts);
+  return isSupabaseBackend() ? withCommunityLock(lockKey, fn) : redisWithKvLock(lockKey, fn, opts);
 }
 
 export const config = { api: { bodyParser: false } };
@@ -988,7 +988,7 @@ export default async function handler(req, res) {
   const reqStart = performance.now();
   cors(res, req);
   if (req.method === "OPTIONS") return res.status(204).end();
-  if (useSupabaseBackend()) {
+  if (isSupabaseBackend()) {
     if (!dbConfigured()) return dbNotConfiguredResponse(res);
   } else if (!kvConfigured()) {
     return notConfigured(res);
@@ -1001,7 +1001,7 @@ export default async function handler(req, res) {
   let mute;
   let membershipRaw;
   try {
-    if (useSupabaseBackend()) {
+    if (isSupabaseBackend()) {
       const payload = authPayload(req);
       if (!payload?.jti || !payload?.email) {
         return res.status(401).json({ ok: false, error: "unauthorized", message: "Sign in to access Community." });
@@ -1076,7 +1076,7 @@ export default async function handler(req, res) {
     }
   } catch (err) {
     console.error(
-      useSupabaseBackend() ? "[community:db_error]" : "[community:kv_error]",
+      isSupabaseBackend() ? "[community:db_error]" : "[community:kv_error]",
       String(err?.message || "unknown_error").slice(0, 80),
     );
     return res.status(502).json({
@@ -1778,7 +1778,7 @@ export default async function handler(req, res) {
       let rRaw;
       let membersMap;
       let seqRaw;
-      if (useSupabaseBackend()) {
+      if (isSupabaseBackend()) {
         // Phase 2B: collapse rate-limit + dedup + seq into ONE atomic RPC.
         const [pf, attRes, replyRes, memRes] = await Promise.all([
           commPreflightAtomic({

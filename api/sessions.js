@@ -32,7 +32,7 @@ import * as supa from "./_supabase_repo.js";
 
 export const config = { api: { bodyParser: false } };
 
-function useSupabaseBackend() {
+function isSupabaseBackend() {
   return String(process.env.DATA_BACKEND || "").trim().toLowerCase() === "supabase";
 }
 
@@ -311,7 +311,7 @@ export default async function handler(req, res) {
     return res.status(200).json({ ok: true, sessions: marketSessionsNow() });
   }
 
-  const supaMode = useSupabaseBackend();
+  const supaMode = isSupabaseBackend();
   if (supaMode && !dbConfigured()) {
     // Explicit Supabase mode must never silently fall back to Redis.
     return dbNotConfiguredResponse(res);

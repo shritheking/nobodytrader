@@ -16,12 +16,12 @@ import bcrypt from "bcryptjs";
 import { bodyErrorResponse, readBody, requireTrustedOrigin, roleForEmail, withKvLock } from "./_workspace.js";
 import { supabaseAuthKv, withSupabaseAuthLock } from "./_auth_supa_store.js";
 
-function useSupabaseBackend() {
+function isSupabaseBackend() {
   return String(process.env.DATA_BACKEND || "").trim().toLowerCase() === "supabase";
 }
 
 function withAuthLock(lockKey, fn) {
-  return useSupabaseBackend() ? withSupabaseAuthLock(lockKey, fn) : withKvLock(lockKey, fn);
+  return isSupabaseBackend() ? withSupabaseAuthLock(lockKey, fn) : withKvLock(lockKey, fn);
 }
 
 export const config = { api: { bodyParser: false } };
@@ -61,7 +61,7 @@ function googleAuthConfigured() {
 function missingEnv() {
   const missing = [];
   if (!process.env.AUTH_SECRET?.trim()) missing.push("AUTH_SECRET");
-  if (useSupabaseBackend()) {
+  if (isSupabaseBackend()) {
     if (!process.env.SUPABASE_URL?.trim()) missing.push("SUPABASE_URL");
     if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) missing.push("SUPABASE_SERVICE_ROLE_KEY");
     return missing;
@@ -74,7 +74,7 @@ function missingEnv() {
 const KV_RETRY_DELAYS_MS = [200, 500];
 
 async function kv(command) {
-  if (useSupabaseBackend()) {
+  if (isSupabaseBackend()) {
     // Explicit Supabase mode must never silently fall back to Redis.
     return supabaseAuthKv(command);
   }
@@ -622,7 +622,7 @@ export default async function handler(req, res) {
 
   if (action === "status") {
     return res.status(200).json({
-      ok: true, configured: missing.length === 0, provider: useSupabaseBackend() ? "supabase" : "vercel-kv",
+      ok: true, configured: missing.length === 0, provider: isSupabaseBackend() ? "supabase" : "vercel-kv",
       missing,
       message: missing.length === 0
         ? "Auth backend is ready."
