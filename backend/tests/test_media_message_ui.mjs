@@ -83,7 +83,7 @@ assert.ok(!html.includes('id="commImgModalZoom"') && html.includes('id="commImgM
 assert.ok(html.includes('ev.key==="Escape"') && html.includes('ev.key==="ArrowLeft"') && html.includes('ev.key==="ArrowRight"'), "Lightbox must support Escape and arrow keys");
 assert.ok(html.includes("const msgs=(commState.messages[ch]||[]).slice().sort((a,b)=>new Date(a.createdAt||0)-new Date(b.createdAt||0))"), "Universal gallery must collect images across all senders in chronological order");
 assert.ok(html.includes('id="commImgModalErr"') && html.includes("pinchDist") && html.includes("zoomAt") && html.includes("ondblclick") && html.includes("onwheel"), "Universal gallery must handle unavailable images, pinch-to-zoom, focal-point double-tap/double-click zoom, and wheel zoom");
-assert.ok(html.includes(".m.m-img-only:not(.m-failed) .m-chk{display:none!important}"), "Image-only overlay timestamp must hide double-check ticks");
+assert.equal(html.includes('class="m-chk"'), false, "Message ticks must be removed from rendered DOM");
 assert.ok(html.includes(".m.m-img-only:not(.m-failed) .m-meta{position:absolute;right:9px;bottom:8px;"), "Image-only message timestamp must float at bottom-right");
 assert.ok(html.includes('hasMedia?" m-has-media":""'), "mh() must tag media messages with m-has-media");
 assert.ok(html.includes("${m._optimistic?1:0}|${m._confirming?1:0}|${m._failed?1:0}|"), "_confirming signature preserved");
@@ -142,7 +142,8 @@ passed++;
   const outHtmlNullMe = mhCtx.mh(imgOut);
   assert.ok(outHtmlNullMe.includes('class="m me m-has-media m-img-only"'), "Outgoing image must get .me even before commState.me loads");
   assert.equal(outHtmlNullMe.includes('class="m-hd"'), false, "Outgoing image must not render incoming sender-name header");
-  assert.ok(outHtmlNullMe.includes("✓✓"), "Outgoing image must render delivery double ticks");
+  assert.equal(outHtmlNullMe.includes("✓"), false, "Outgoing image must not render delivery ticks");
+  assert.ok(outHtmlNullMe.includes("12:34"), "Outgoing image must keep timestamp");
 
   // Once commState.me resolves, both outgoing and incoming match consistently
   mhCtx.commState.me = { id: "user-shri" };
@@ -153,10 +154,12 @@ passed++;
   const inHtml = mhCtx.mh(imgIn);
   assert.ok(inHtml.includes('class="m m-has-media"') && !inHtml.includes('class="m me'), "Incoming image must remain left-aligned without .me");
   assert.ok(inHtml.includes('class="m-hd"') && inHtml.includes("Alex Trader"), "Incoming image must show sender name header");
-  assert.equal(inHtml.includes("✓✓"), false, "Incoming image must not render outgoing ticks");
+  assert.equal(inHtml.includes("✓"), false, "Incoming image must not render ticks");
+  assert.equal(outCapHtml.includes("✓"), false, "Outgoing image with caption must not render ticks");
+  assert.ok(outCapHtml.includes("12:34"), "Outgoing image with caption must keep timestamp");
 
   const txtOutHtml = mhCtx.mh(txtOut);
-  assert.ok(txtOutHtml.includes('class="m me"') && !txtOutHtml.includes("m-has-media"), "Text-only outgoing message remains unchanged");
+  assert.ok(txtOutHtml.includes('class="m me"') && !txtOutHtml.includes("m-has-media") && !txtOutHtml.includes("✓") && txtOutHtml.includes("12:34"), "Text-only outgoing message keeps alignment & timestamp with no ticks");
 
   // patchCommMessages signature must include ownership bit, and channels/poll must re-patch when ownership id changes
   assert.ok(html.includes("|${isMeSig}|"), "patchCommMessages signature must include isMe bit");

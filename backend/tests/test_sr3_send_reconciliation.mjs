@@ -38,8 +38,7 @@ test("Unpersisted aborted send and genuine failure preserve Retry with same clie
   assert.ok(html.includes('optMsg._confirming=false;optMsg._failed=true;optMsg._optimistic=false;optMsg._retryPayload=payload;'));
 });
 
-test("mh() renders Confirming… label and title for _confirming state", () => {
-  assert.ok(html.includes('m._failed?"Failed":m._confirming?"Confirming":m._optimistic?"Sending":"Delivered"'));
+test("mh() renders Confirming… label for _confirming state (without tick icons)", () => {
   assert.ok(html.includes('m._failed?" · Failed":m._confirming?" · Confirming…":m._optimistic?" · Sending…":""'));
 });
 
