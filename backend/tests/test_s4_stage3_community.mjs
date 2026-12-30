@@ -133,12 +133,24 @@ function installSupabaseMock() {
       }
     }
 
-    if (p === "/rest/v1/rpc/nt_get_auth_context") {
+    if (p === "/rest/v1/rpc/nt_get_auth_context" || p === "/rest/v1/rpc/nt_get_comm_request_context") {
       const owner = body.p_jti === ADMIN.jti ? ADMIN : MEMBER;
-      return jsonResp({
+      const base = {
         session: { jti: body.p_jti, userId: owner.id, expiresAt: new Date(Date.now() + 3600_000).toISOString() },
         user: { id: owner.id, email: owner.email, name: owner.name, role: owner.role, status: "active", emailVerified: true, tokenVersion: 1, tier: "Free" },
-      });
+      };
+      if (p.endsWith("nt_get_comm_request_context")) {
+        const uid = owner.id;
+        return jsonResp({
+          ...base,
+          banRaw: (kvStore.get("nt:comm_hash:nt:comm:bans") || {})[uid] || null,
+          modRole: (kvStore.get("nt:comm_hash:nt:comm:mod_roles") || {})[uid] || null,
+          muteRaw: (kvStore.get("nt:comm_hash:nt:comm:mutes") || {})[uid] || null,
+          membershipRaw: (kvStore.get("nt:comm_hash:nt:comm:memberships") || {})[uid] || null,
+          seeded: (kvStore.get("nt:comm_kv:nt:comm:seeded")?.v === "1"),
+        });
+      }
+      return jsonResp(base);
     }
 
     if (p === "/rest/v1/rpc/nt_kv_hset") {

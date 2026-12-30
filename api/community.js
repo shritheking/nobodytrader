@@ -7,6 +7,7 @@ import { createHmac } from "node:crypto";
 import { put as blobPut, get as blobGet } from "@vercel/blob";
 import { generateClientTokenFromReadWriteToken } from "@vercel/blob/client";
 import {
+  authPayload,
   bodyErrorResponse,
   cors,
   currentUser,
@@ -17,11 +18,17 @@ import {
   randomUUID,
   readBody,
   requireTrustedOrigin,
+  roleForEmail,
   withKvLock as redisWithKvLock,
 } from "./_workspace.js";
 import { dbConfigured, dbNotConfiguredResponse } from "./_db.js";
+import {
+  issueSupabaseRealtimeToken,
+  publishSupabaseRealtimeEvent,
+  realtimeProvider,
+} from "./_supa_realtime.js";
 import { communityKv, communityKvMget, withCommunityLock } from "./_community_supa_store.js";
-import { commPreflightAtomic } from "./_supabase_repo.js";
+import { commPreflightAtomic, getCommRequestContextAtomic } from "./_supabase_repo.js";
 
 function useSupabaseBackend() {
   return String(process.env.DATA_BACKEND || "").trim().toLowerCase() === "supabase";
@@ -408,7 +415,7 @@ async function upsertMemberAndPresence(user, role, channelId, opts = {}) {
   }
   await Promise.all(writes);
   if (prevStatus !== nextStatus && opts.broadcast !== false) {
-    publishAblyEvent({
+    publishRealtimeEvent({
       seq: Date.now(),
       type: "presence",
       channel: "general",
@@ -441,7 +448,7 @@ async function removePresenceTab(userId, tabId) {
   const hasTabs = Object.keys(nextTabs).length > 0;
   if (!hasTabs) {
     await kv(["HDEL", K_PRESENCE, userId]);
-    publishAblyEvent({ seq: Date.now(), type: "presence", channel: "general", userId, status: "offline", online: false }).catch(() => {});
+    publishRealtimeEvent({ seq: Date.now(), type: "presence", channel: "general", userId, status: "offline", online: false }).catch(() => {});
     return { online: false, status: "offline" };
   }
   const nextPres = { ...prevPres, tabs: nextTabs };
@@ -641,6 +648,22 @@ async function publishAblyEvent(ev) {
   return false;
 }
 
+async function issueRealtimeToken(user, role) {
+  if (realtimeProvider() === "supabase") {
+    const channels = permittedChannelsFor(role, user.tier);
+    const writableChannels = channels.filter((id) => canWriteChannel(id, role, user.tier));
+    return issueSupabaseRealtimeToken({ user, role, channels, writableChannels });
+  }
+  return issueAblyToken(user, role);
+}
+
+async function publishRealtimeEvent(ev) {
+  if (realtimeProvider() === "supabase") {
+    return publishSupabaseRealtimeEvent(ev);
+  }
+  return publishAblyEvent(ev);
+}
+
 async function appendEvent(ev, opts = {}) {
   if (!opts.skipRedisEvent) {
     const raw = JSON.stringify(ev);
@@ -649,7 +672,7 @@ async function appendEvent(ev, opts = {}) {
       kv(["LTRIM", K_EVENTS, 0, EVENT_WINDOW - 1]),
     ]);
   }
-  runInBackground(publishAblyEvent(ev));
+  runInBackground(publishRealtimeEvent(ev));
 }
 
 function publicMessage(msg) {
@@ -960,18 +983,79 @@ export default async function handler(req, res) {
   let mute;
   let membershipRaw;
   try {
-    user = await currentUser(req);
-    if (!user) {
-      return res.status(401).json({ ok: false, error: "unauthorized", message: "Sign in to access Community." });
-    }
+    if (useSupabaseBackend()) {
+      const payload = authPayload(req);
+      if (!payload?.jti || !payload?.email) {
+        return res.status(401).json({ ok: false, error: "unauthorized", message: "Sign in to access Community." });
+      }
+      const ctx = await getCommRequestContextAtomic(payload.jti, payload.email);
+      if (!ctx || !ctx.user) {
+        return res.status(401).json({ ok: false, error: "unauthorized", message: "Sign in to access Community." });
+      }
+      user = ctx.user;
+      if (user.status === "suspended" || user.emailVerified === false || payload.tv !== user.tokenVersion) {
+        return res.status(401).json({ ok: false, error: "unauthorized", message: "Sign in to access Community." });
+      }
+      const wantedRole = roleForEmail(user.email);
+      if (user.role !== wantedRole) {
+        user.role = wantedRole;
+        const { supabaseAuthKv } = await import("./_auth_supa_store.js");
+        await supabaseAuthKv(["SET", `nt:user:${user.email}`, JSON.stringify(user)]);
+      }
 
-    [ban, role, mute, membershipRaw] = await Promise.all([
-      getBanRecord(user.id),
-      resolveCommunityRole(user),
-      getMuteRecord(user.id),
-      kv(["HGET", K_MEMBERSHIPS, user.id]),
-      ensureCommunitySeeded(),
-    ]);
+      // Match resolveCommunityRole() semantics exactly
+      if (user.role === "admin" || user.role === "mentor") role = user.role;
+      else if (ctx.modRole === "moderator") role = "moderator";
+      else role = "member";
+
+      // Match getBanRecord() expiry semantics
+      if (ctx.banRaw) {
+        try {
+          const rec = JSON.parse(ctx.banRaw);
+          if (rec.expiresAt && Date.now() > Number(rec.expiresAt)) {
+            await kv(["HDEL", K_BANS, user.id]);
+            ban = null;
+          } else {
+            ban = rec;
+          }
+        } catch { ban = null; }
+      } else {
+        ban = null;
+      }
+
+      // Match getMuteRecord() expiry semantics
+      if (ctx.muteRaw) {
+        try {
+          const rec = JSON.parse(ctx.muteRaw);
+          if (rec.expiresAt && Date.now() > Number(rec.expiresAt)) {
+            await kv(["HDEL", K_MUTES, user.id]);
+            mute = null;
+          } else {
+            mute = rec;
+          }
+        } catch { mute = null; }
+      } else {
+        mute = null;
+      }
+
+      membershipRaw = ctx.membershipRaw || null;
+      if (!ctx.seeded) {
+        await ensureCommunitySeeded();
+      }
+    } else {
+      user = await currentUser(req);
+      if (!user) {
+        return res.status(401).json({ ok: false, error: "unauthorized", message: "Sign in to access Community." });
+      }
+
+      [ban, role, mute, membershipRaw] = await Promise.all([
+        getBanRecord(user.id),
+        resolveCommunityRole(user),
+        getMuteRecord(user.id),
+        kv(["HGET", K_MEMBERSHIPS, user.id]),
+        ensureCommunitySeeded(),
+      ]);
+    }
   } catch (err) {
     console.error(
       useSupabaseBackend() ? "[community:db_error]" : "[community:kv_error]",
@@ -1032,7 +1116,7 @@ export default async function handler(req, res) {
     if (!(await checkRateLimit(user.id, "rt_token", 20, 60))) {
       return res.status(429).json({ ok: false, error: "rate_limited", message: "Too many realtime token requests." });
     }
-    const rt = await issueAblyToken(user, role);
+    const rt = await issueRealtimeToken(user, role);
     if (!rt.enabled) {
       return res.status(200).json({
         ok: true,
@@ -1208,7 +1292,6 @@ export default async function handler(req, res) {
       const [seqRaw, typing] = await Promise.all([
         kv(["GET", K_SEQ]),
         getEphemeralTyping(channelId, user.id),
-        upsertMemberAndPresence(user, role, channelId, { tabId, state: tabState, skipMemberWrite: true }),
       ]);
       const currentSeq = Number(seqRaw || 0);
       if (sinceSeq > 0 && currentSeq === sinceSeq && !includeMembers) {
@@ -1450,7 +1533,7 @@ export default async function handler(req, res) {
       }
       const isTyping = Boolean(body.typing);
       runInBackground(setEphemeralTyping(channelId, user, isTyping));
-      await publishAblyEvent({
+      await publishRealtimeEvent({
         seq: Date.now(),
         type: "typing",
         channel: channelId,
@@ -1790,7 +1873,7 @@ export default async function handler(req, res) {
       const persistMs = Math.round(performance.now() - persistT0);
 
       // Fire Ably publish immediately after durable persistence (never wait for metadata writes)
-      runInBackground(publishAblyEvent(evObj));
+      runInBackground(publishRealtimeEvent(evObj));
 
       const metaT0 = performance.now();
       await Promise.all([
