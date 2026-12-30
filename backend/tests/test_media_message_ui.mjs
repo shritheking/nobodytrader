@@ -81,6 +81,8 @@ assert.ok(html.includes(".dms .m.me.m-has-media,.dms .m.me.m-has-media.m-img-onl
 assert.ok(html.includes(".dms .m:not(.me).m-has-media,.dms .m:not(.me).m-has-media.m-img-only{max-width:min(302px,86%)!important}"), "Mobile incoming media bubble must cap at 302px (260px image + 42px avatar/gap)");
 assert.ok(html.includes('id="commImgModalZoom"') && html.includes('id="commImgModalPrev"') && html.includes('id="commImgModalNext"') && html.includes('id="commImgModalCnt"'), "Lightbox must include zoom, prev/next, and counter controls");
 assert.ok(html.includes('ev.key==="Escape"') && html.includes('ev.key==="ArrowLeft"') && html.includes('ev.key==="ArrowRight"'), "Lightbox must support Escape and arrow keys");
+assert.ok(html.includes("const msgs=(commState.messages[ch]||[]).slice().sort((a,b)=>new Date(a.createdAt||0)-new Date(b.createdAt||0))"), "Universal gallery must collect images across all senders in chronological order");
+assert.ok(html.includes('id="commImgModalErr"') && html.includes("pinchDist") && html.includes("ondblclick") && html.includes("onwheel"), "Universal gallery must handle unavailable images, pinch-to-zoom, double-click zoom, and wheel zoom");
 assert.ok(html.includes(".m.m-img-only:not(.m-failed) .m-meta{position:absolute;right:9px;bottom:8px;"), "Image-only message timestamp must float at bottom-right");
 assert.ok(html.includes('hasMedia?" m-has-media":""'), "mh() must tag media messages with m-has-media");
 assert.ok(html.includes("${m._optimistic?1:0}|${m._confirming?1:0}|${m._failed?1:0}|"), "_confirming signature preserved");
