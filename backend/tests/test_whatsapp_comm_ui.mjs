@@ -74,11 +74,11 @@ let passed = 0;
   const oldImgIdx = html.indexOf(".m-att-img{max-width:100%!important;height:auto}");
   assert.ok(waIdx > oldDesktopIdx && waIdx > oldImgIdx, "WhatsApp CSS overrides must come AFTER earlier .dms .m and .m-att-img rules");
   assert.ok(html.includes("${lpHtml}${att}") && html.includes("const commAnnHtml="), "Announcements must also render link previews and wrapped image fallback");
-  // Dark & Light WhatsApp Web theme tokens & doodle wallpaper
-  assert.ok(html.includes("--wa-bg:#0b141a") && html.includes("--wa-out:#005c4b") && html.includes("--wa-in:#202c33"), "Dark WhatsApp Web tokens required");
-  assert.ok(html.includes("--wa-bg:#efeae2") && html.includes("--wa-out:#d9fdd3") && html.includes("--wa-in:#ffffff"), "Light WhatsApp Web tokens required");
-  assert.ok(html.includes("background-image:var(--wa-wall)!important;background-repeat:repeat!important;"), "Repeating doodle wallpaper must apply to .dms");
-  assert.ok(html.includes(".dci #csd{background:var(--wa-accent)!important;"), "WhatsApp green send button required");
+  // Original white UI restored + subtle light doodle wallpaper ONLY on .dms (no dark/green redesign)
+  assert.ok(html.includes(".m.me .m-body{background:linear-gradient(135deg,#1d4ed8,#2563eb);"), "Original blue outgoing bubble must be restored");
+  assert.equal(html.includes("--wa-out:#005c4b"), false, "Dark/green WhatsApp theme override must be removed");
+  assert.ok(html.includes(".dms{background-color:#efeae2;background-image:url(\"data:image/svg+xml,"), "Light doodle wallpaper must apply to .dms only");
+  assert.ok(html.includes("background-repeat:repeat;background-size:180px 180px}"), "Wallpaper must repeat seamlessly");
   passed++;
 }
 
