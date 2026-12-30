@@ -72,6 +72,8 @@ passed++;
 // 5. Image renders above caption in mh(), tight bubble wrapping (m-has-media), overlay timestamp, and _confirming signature preserved
 assert.ok(html.includes("${hdr}${rq}${att}${m.text?"), "Media must render above caption inside same bubble");
 assert.ok(html.includes(".m.m-has-media .m-body{flex:0 1 auto;width:fit-content;max-width:100%;padding:3px!important;"), "Media bubble must hug media tightly without oversized blue padding");
+assert.ok(html.includes("@media(min-width:801px){.dms .m.m-has-media{max-width:min(326px,74%)!important}}"), "Desktop media bubbles must cap width tightly to prevent right-side gap");
+assert.ok(html.includes(".m-att-wrap .m-att-img{margin:0!important;border:0!important;border-radius:12px!important;width:100%!important;max-width:100%!important;"), "Single image must fill available bubble content width cleanly");
 assert.ok(html.includes(".m.m-img-only:not(.m-failed) .m-meta{position:absolute;right:9px;bottom:8px;"), "Image-only message timestamp must float at bottom-right");
 assert.ok(html.includes('hasMedia?" m-has-media":""'), "mh() must tag media messages with m-has-media");
 assert.ok(html.includes("${m._optimistic?1:0}|${m._confirming?1:0}|${m._failed?1:0}|"), "_confirming signature preserved");

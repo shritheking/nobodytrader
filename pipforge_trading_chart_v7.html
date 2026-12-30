@@ -1212,9 +1212,9 @@ body.comm-pg .dcm,body.fpg:has(.dc) .dcm{padding-bottom:env(safe-area-inset-bott
 .comm-lp-row{display:flex;align-items:center;gap:10px;padding:9px 10px;min-width:0}
 .comm-lp-url{font-size:11px;color:var(--mu);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px}
 .m.me .comm-lp-url{color:rgba(255,255,255,.74)}
-.m-att-wrap{position:relative;margin-top:0;margin-bottom:0;border-radius:12px;overflow:hidden;background:var(--sf2);width:fit-content;max-width:min(320px,100%)}
-.m-att-wrap .m-att-img{margin:0!important;border:0!important;border-radius:12px!important;width:auto!important;max-width:min(320px,100%)!important;max-height:min(360px,55vh)!important;height:auto!important;object-fit:contain!important;display:block!important;cursor:zoom-in}
-.m-att-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px;margin:0;max-width:min(320px,100%);border-radius:12px;overflow:hidden}
+.m-att-wrap{position:relative;margin-top:0;margin-bottom:0;border-radius:12px;overflow:hidden;background:transparent;width:100%;max-width:100%}
+.m-att-wrap .m-att-img{margin:0!important;border:0!important;border-radius:12px!important;width:100%!important;max-width:100%!important;min-height:0!important;max-height:min(380px,58vh)!important;height:auto!important;object-fit:contain!important;background:transparent!important;display:block!important;cursor:zoom-in}
+.m-att-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px;margin:0;width:100%;max-width:100%;border-radius:12px;overflow:hidden}
 .m-att-grid .m-att-wrap{margin:0;border-radius:8px;width:100%;max-width:100%}
 .m-att-grid .m-att-wrap .m-att-img{width:100%!important;height:140px!important;max-height:140px!important;object-fit:cover!important;border-radius:8px!important}
 .m-att-vid{width:100%;max-width:min(320px,100%);max-height:min(340px,50vh);border-radius:12px;display:block;background:#000}
@@ -1223,6 +1223,7 @@ body.comm-pg .dcm,body.fpg:has(.dc) .dcm{padding-bottom:env(safe-area-inset-bott
 .m.me .m-img-fallback{color:rgba(255,255,255,.85);background:rgba(15,23,42,.25);border-color:rgba(255,255,255,.28)}
 /* Tight WhatsApp-style bubble wrap for media messages (keeps original blue/white colours!) */
 .m.m-has-media .m-body{flex:0 1 auto;width:fit-content;max-width:100%;padding:3px!important;position:relative;overflow:hidden}
+@media(min-width:801px){.dms .m.m-has-media{max-width:min(326px,74%)!important}}
 .m.m-has-media .m-hd{padding:3px 7px 2px}
 .m.m-has-media .comm-reply-q{margin:2px 3px 3px}
 .m.m-has-media .m-txt{padding:4px 8px 2px}
