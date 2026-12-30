@@ -64,11 +64,16 @@ let passed = 0;
   passed++;
 }
 
-// 6. Image fallback, video attachment (no autoplay), and _confirming signature preserved
+// 6. Image fallback, video attachment (no autoplay), CSS final-cascade order, and _confirming signature preserved
 {
   assert.ok(html.includes('onerror="this.outerHTML=\'<div class=&quot;m-img-fallback&quot;>Image unavailable</div>\'"'));
   assert.ok(html.includes('<video class="m-att-vid" controls preload="metadata" playsinline'));
   assert.ok(html.includes("${m._optimistic?1:0}|${m._confirming?1:0}|${m._failed?1:0}|"), "_confirming signature must remain intact");
+  const waIdx = html.indexOf("/* WhatsApp-style rich community message UI (final cascade override) */");
+  const oldDesktopIdx = html.indexOf("@media(min-width:801px){.dms .m{max-width:min(74%,560px)!important}}");
+  const oldImgIdx = html.indexOf(".m-att-img{max-width:100%!important;height:auto}");
+  assert.ok(waIdx > oldDesktopIdx && waIdx > oldImgIdx, "WhatsApp CSS overrides must come AFTER earlier .dms .m and .m-att-img rules");
+  assert.ok(html.includes("${lpHtml}${att}") && html.includes("const commAnnHtml="), "Announcements must also render link previews and wrapped image fallback");
   passed++;
 }
 
