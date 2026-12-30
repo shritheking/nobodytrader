@@ -74,9 +74,11 @@ passed++;
 // 5. Image renders above caption in mh(), responsive desktop 420px / mobile 280px/78vw caps, lightbox zoom & gallery nav, and _confirming signature preserved
 assert.ok(html.includes("${hdr}${rq}${att}${m.text?"), "Media must render above caption inside same bubble");
 assert.ok(html.includes(".m.m-has-media .m-body{flex:0 1 auto;width:fit-content;max-width:100%;padding:3px!important;"), "Media bubble must hug media tightly without oversized blue padding");
-assert.ok(html.includes("@media(min-width:801px){.dms .m.m-has-media{max-width:min(426px,74%)!important}}"), "Desktop media bubbles must cap width at 426px (420px preview + 3px padding each side)");
+assert.ok(html.includes("@media(min-width:801px){.dms .m.me.m-has-media{max-width:min(426px,74%)!important}.dms .m:not(.me).m-has-media{max-width:min(466px,74%)!important}}"), "Desktop media bubbles must cap width identically for outgoing (426px) and incoming with avatar (466px)");
 assert.ok(html.includes("max-width:min(420px,100%)!important;min-height:0!important;max-height:420px!important;height:auto!important;object-fit:contain!important"), "Desktop image must scale proportionally up to 420x420 with object-fit:contain");
-assert.ok(html.includes(".m-att-wrap .m-att-img{max-width:min(280px,78vw)!important;max-height:320px!important}"), "Mobile image must cap at min(280px,78vw) x 320px");
+assert.ok(html.includes("max-width:min(260px,100%)!important;max-height:280px!important;object-fit:contain!important"), "Mobile image must cap at max 260x280 with object-fit:contain");
+assert.ok(html.includes(".dms .m.me.m-has-media,.dms .m.me.m-has-media.m-img-only{max-width:min(266px,84%)!important}"), "Mobile outgoing media bubble must cap at 266px");
+assert.ok(html.includes(".dms .m:not(.me).m-has-media,.dms .m:not(.me).m-has-media.m-img-only{max-width:min(306px,86%)!important}"), "Mobile incoming media bubble must cap at 306px (266px bubble + 40px avatar/gap)");
 assert.ok(html.includes('id="commImgModalZoom"') && html.includes('id="commImgModalPrev"') && html.includes('id="commImgModalNext"') && html.includes('id="commImgModalCnt"'), "Lightbox must include zoom, prev/next, and counter controls");
 assert.ok(html.includes('ev.key==="Escape"') && html.includes('ev.key==="ArrowLeft"') && html.includes('ev.key==="ArrowRight"'), "Lightbox must support Escape and arrow keys");
 assert.ok(html.includes(".m.m-img-only:not(.m-failed) .m-meta{position:absolute;right:9px;bottom:8px;"), "Image-only message timestamp must float at bottom-right");
